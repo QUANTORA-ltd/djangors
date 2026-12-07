@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "djangors"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "djangors-admin",
  "djangors-auth",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-admin"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-auth"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-cache"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1477,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "clap",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-contenttypes"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "djangors-db",
  "djangors-macros",
@@ -1512,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-flags"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-flatpages"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "djangors-admin",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-gis"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-graphql"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-graphql",
  "bytes",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-grpc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "djangors-core",
@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-guardian"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-auth",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-history"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-db",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-messages"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "djangors-sessions",
  "serde",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-notifications"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-oauth"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-orgs"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-otp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "djangors-auth",
  "djangors-macros",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-payments"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-redirects"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "djangors-admin",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-saml"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-sitemaps"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-core",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-sites"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "djangors-admin",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-syndication"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-core",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-tenancy"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-contrib-webhooks"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-admin",
@@ -1850,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "backon",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-db"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "sha2 0.10.9",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-deploy"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "reqwest 0.12.28",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-forms"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-i18n"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-macros"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "djangors-core",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-mail"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-migrations"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "djangors-db",
  "djangors-macros",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-orm"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-pdf"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "printpdf",
  "thiserror 2.0.18",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-rest"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-sessions"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-staticfiles"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-tasks"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -2125,7 +2125,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-template"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-test"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "djangors-core",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "djangors-views"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "doc-code-check"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "async-stream",
  "async-trait",
