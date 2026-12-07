@@ -5,6 +5,17 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.1.1]
+
+Security and patch release adding BREACH-hardened per-request CSRF token masking.
+
+### Security & Fixed
+
+- **BREACH-Hardened CSRF Token Masking** (`djangors-core`, `djangors-template`):
+  - Added `mask_csrf_token` and `verify_csrf_token` in `djangors_core::middleware` using a fresh per-request 32-byte random one-time pad (`mask || (secret ^ mask)`, 128 hex chars) verified in constant time while remaining backwards-compatible with unmasked `csrftoken` cookie values read by client-side JavaScript.
+  - Updated `CsrfLayer` / `CsrfService` to inject the masked token into `CsrfToken`, enforce a maximum cookie secret length (`256` bytes) with automatic regeneration, and validate both `X-CSRFToken` headers and `csrfmiddlewaretoken` form bodies (`Router::dispatch`, `dispatch_debug`, `dispatch_boxed`) via `verify_csrf_token`.
+  - Updated `CsrfContextProcessor` to prefer the per-request `CsrfToken` extension before falling back to request headers or cookies.
+
 ## [1.1.0]
 
 Feature release expanding Djangors across real-time UIs, AI/vector search, HTTP mailers, developer inspection, feature flags, multi-channel notifications, outbound webhooks, optional GraphQL/gRPC adapters, S3 presigned uploads, and CLI starter kits.

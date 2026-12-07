@@ -10512,9 +10512,10 @@ let service = ServiceBuilder::new()
 ```
 
 ### Mechanism & Verification Flow
-1. **Cookie Generation**: On safe requests (`GET`, `HEAD`, `OPTIONS`), if no `csrftoken` cookie exists, a cryptographically secure random 32-byte hex token is generated and returned in a `csrftoken` cookie (`SameSite=Lax; Path=/; Max-Age=31536000`). Note: The cookie is intentionally *not* `HttpOnly` so client-side JavaScript can read it to populate request headers.
-2. **Unsafe Method Validation**: For unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), the token in the `X-CSRFToken` request header is compared against the `csrftoken` cookie value using constant-time comparison (`constant_time_eq`).
-3. **Form Fallback**: If the header is missing or mismatched, `CsrfLayer` sets `CsrfPendingFormCheck` on the request extensions. Form submission handlers verify the `csrfmiddlewaretoken` form body field against the pending token, returning `403 Forbidden` if missing or invalid.
+1. **Cookie Generation**: On safe requests (`GET`, `HEAD`, `OPTIONS`), if no `csrftoken` cookie exists (or it exceeds the maximum length), a cryptographically secure random 32-byte hex secret is generated and returned in a `csrftoken` cookie (`SameSite=Lax; Path=/; Max-Age=31536000`). Note: The cookie is intentionally *not* `HttpOnly` so client-side JavaScript can read it to populate request headers.
+2. **Per-Request BREACH Masking**: On every request, `CsrfLayer` masks the cookie secret with a fresh per-request random one-time pad (`mask || (secret ^ mask)`, 128 hex characters via `mask_csrf_token`) and inserts it into the `CsrfToken` request extension so HTML forms do not repeat the raw secret across compressed responses.
+3. **Unsafe Method Validation**: For unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), the token in the `X-CSRFToken` request header is verified against the `csrftoken` cookie secret in constant time via `verify_csrf_token`, which accepts both per-request masked tokens and unmasked cookie values (for client-side JS reading `document.cookie`).
+4. **Form Fallback**: If the header is missing or mismatched, `CsrfLayer` sets `CsrfPendingFormCheck` on the request extensions. Form submission handlers verify the `csrfmiddlewaretoken` form body field against the pending secret using `verify_csrf_token`, returning `403 Forbidden` if missing or invalid.
 
 **Production checklist**: `csrf_layer()` defaults to `Secure` **off** on the `csrftoken` cookie, the
 same way `SignedCookieStore::new()` defaults `Secure` off (see below). This keeps local HTTP

@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-233506c4.js";
+            window.path_to_searchindex_js = "searchindex-e97dfbab.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-805d447c.js"></script>
@@ -9548,9 +9548,10 @@ let service = ServiceBuilder::new()
 <span class="boring">}</span></code></pre>
 <h3 id="mechanism--verification-flow"><a class="header" href="#mechanism--verification-flow">Mechanism &amp; Verification Flow</a></h3>
 <ol>
-<li><strong>Cookie Generation</strong>: On safe requests (<code>GET</code>, <code>HEAD</code>, <code>OPTIONS</code>), if no <code>csrftoken</code> cookie exists, a cryptographically secure random 32-byte hex token is generated and returned in a <code>csrftoken</code> cookie (<code>SameSite=Lax; Path=/; Max-Age=31536000</code>). Note: The cookie is intentionally <em>not</em> <code>HttpOnly</code> so client-side JavaScript can read it to populate request headers.</li>
-<li><strong>Unsafe Method Validation</strong>: For unsafe HTTP methods (<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>), the token in the <code>X-CSRFToken</code> request header is compared against the <code>csrftoken</code> cookie value using constant-time comparison (<code>constant_time_eq</code>).</li>
-<li><strong>Form Fallback</strong>: If the header is missing or mismatched, <code>CsrfLayer</code> sets <code>CsrfPendingFormCheck</code> on the request extensions. Form submission handlers verify the <code>csrfmiddlewaretoken</code> form body field against the pending token, returning <code>403 Forbidden</code> if missing or invalid.</li>
+<li><strong>Cookie Generation</strong>: On safe requests (<code>GET</code>, <code>HEAD</code>, <code>OPTIONS</code>), if no <code>csrftoken</code> cookie exists (or it exceeds the maximum length), a cryptographically secure random 32-byte hex secret is generated and returned in a <code>csrftoken</code> cookie (<code>SameSite=Lax; Path=/; Max-Age=31536000</code>). Note: The cookie is intentionally <em>not</em> <code>HttpOnly</code> so client-side JavaScript can read it to populate request headers.</li>
+<li><strong>Per-Request BREACH Masking</strong>: On every request, <code>CsrfLayer</code> masks the cookie secret with a fresh per-request random one-time pad (<code>mask || (secret ^ mask)</code>, 128 hex characters via <code>mask_csrf_token</code>) and inserts it into the <code>CsrfToken</code> request extension so HTML forms do not repeat the raw secret across compressed responses.</li>
+<li><strong>Unsafe Method Validation</strong>: For unsafe HTTP methods (<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>), the token in the <code>X-CSRFToken</code> request header is verified against the <code>csrftoken</code> cookie secret in constant time via <code>verify_csrf_token</code>, which accepts both per-request masked tokens and unmasked cookie values (for client-side JS reading <code>document.cookie</code>).</li>
+<li><strong>Form Fallback</strong>: If the header is missing or mismatched, <code>CsrfLayer</code> sets <code>CsrfPendingFormCheck</code> on the request extensions. Form submission handlers verify the <code>csrfmiddlewaretoken</code> form body field against the pending secret using <code>verify_csrf_token</code>, returning <code>403 Forbidden</code> if missing or invalid.</li>
 </ol>
 <p><strong>Production checklist</strong>: <code>csrf_layer()</code> defaults to <code>Secure</code> <strong>off</strong> on the <code>csrftoken</code> cookie, the
 same way <code>SignedCookieStore::new()</code> defaults <code>Secure</code> off (see below). This keeps local HTTP
