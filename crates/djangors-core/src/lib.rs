@@ -14,9 +14,11 @@
 //!    `application/x-www-form-urlencoded` `POST` request, the `Form<T>` extractor and form handlers
 //!    verify the `csrfmiddlewaretoken` hidden form field against the `csrftoken` cookie.
 //!
-//! **BREACH Defense (Future Work):**
-//! This version uses a constant-time double-submit cookie comparison. Django's BREACH-hardened
-//! per-request masked-secret scheme is planned as future work.
+//! **BREACH Defense:**
+//! [`middleware::CsrfLayer`] attaches a fresh per-request XOR-masked token (`mask || (secret ^ mask)`,
+//! 128 hex characters) in the [`middleware::CsrfToken`] extension via [`middleware::mask_csrf_token`],
+//! and [`middleware::verify_csrf_token`] unmasks and verifies it in constant time on unsafe requests
+//! while remaining backwards-compatible with unmasked tokens read from `csrftoken` by client-side JS.
 
 extern crate self as djangors_core;
 

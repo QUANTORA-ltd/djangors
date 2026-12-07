@@ -66,7 +66,9 @@ async fn test_unsafe_method_no_cookie_no_header_rejected() {
             .extensions()
             .get::<CsrfToken>()
             .expect("CsrfToken should exist");
-        assert_eq!(pending.0, token.0);
+        assert_ne!(pending.0, token.0);
+        assert_eq!(token.0.len(), 128);
+        assert!(verify_csrf_token(&token.0, &pending.0));
 
         let resp = hyper::Response::builder()
             .status(200)
@@ -259,6 +261,240 @@ async fn test_end_to_end_router_csrf() {
 
     let resp4 = svc.ready().await.unwrap().call(req4).await.unwrap();
     assert_eq!(resp4.status(), StatusCode::OK);
+}
+
+#[test]
+fn test_mask_and_verify_csrf_token() {
+    let secret = generate_csrf_token();
+    assert_eq!(secret.len(), 64);
+
+    let m1 = mask_csrf_token(&secret);
+    let m2 = mask_csrf_token(&secret);
+    assert_eq!(m1.len(), 128);
+    assert_eq!(m2.len(), 128);
+    assert_ne!(m1, m2);
+    assert_ne!(m1, secret);
+
+    assert!(verify_csrf_token(&m1, &secret));
+    assert!(verify_csrf_token(&m2, &secret));
+    // Backwards-compatible unmasked token
+    assert!(verify_csrf_token(&secret, &secret));
+
+    // Tampered first nibble (mask half) and last nibble (cipher half)
+    let mut bytes_mask = m1.as_bytes().to_vec();
+    bytes_mask[0] = if bytes_mask[0] == b'0' { b'1' } else { b'0' };
+    let tampered_mask = String::from_utf8(bytes_mask).unwrap();
+    assert!(!verify_csrf_token(&tampered_mask, &secret));
+
+    let mut bytes_cipher = m1.as_bytes().to_vec();
+    let last = bytes_cipher.len() - 1;
+    bytes_cipher[last] = if bytes_cipher[last] == b'0' {
+        b'1'
+    } else {
+        b'0'
+    };
+    let tampered_cipher = String::from_utf8(bytes_cipher).unwrap();
+    assert!(!verify_csrf_token(&tampered_cipher, &secret));
+
+    // Wrong secret, empty, wrong length, and non-hex
+    let other_secret = generate_csrf_token();
+    assert!(!verify_csrf_token(&m1, &other_secret));
+    assert!(!verify_csrf_token("", &secret));
+    assert!(!verify_csrf_token(&m1, ""));
+    assert!(!verify_csrf_token(&m1[..126], &secret));
+    assert!(!verify_csrf_token(&format!("zz{}", &m1[2..]), &secret));
+
+    // Non-standard / custom cookie secret
+    let custom_secret = "validtoken123";
+    let custom_masked = mask_csrf_token(custom_secret);
+    assert_ne!(custom_masked, custom_secret);
+    assert_eq!(custom_masked.len(), custom_secret.len() * 4);
+    assert!(verify_csrf_token(&custom_masked, custom_secret));
+    assert!(verify_csrf_token(custom_secret, custom_secret));
+    assert!(!verify_csrf_token(&custom_masked, "validtoken124"));
+}
+
+#[tokio::test]
+async fn test_end_to_end_router_csrf_breach_masking() {
+    use tower::service_fn;
+    use tower::ServiceBuilder;
+
+    async fn test_handler(req: Request, _: PathParams) -> Result<Response, DjangorsError> {
+        let token = req.ext::<CsrfToken>().expect("CsrfToken should exist");
+        Ok(Response::text(StatusCode::OK, &token.0))
+    }
+
+    let router = Router::new().get("/", test_handler).post("/", test_handler);
+    let svc_fn = service_fn(move |req: hyper::Request<Full<Bytes>>| {
+        let router = router.clone();
+        async move { Ok::<_, Infallible>(router.dispatch(req).await) }
+    });
+    let mut svc = ServiceBuilder::new()
+        .layer(CsrfLayer::new())
+        .service(svc_fn);
+
+    // 1. Initial GET sets the 64-char hex secret cookie and returns a 128-char masked token
+    let req_init = hyper::Request::builder()
+        .method("GET")
+        .uri("/")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp_init = svc.ready().await.unwrap().call(req_init).await.unwrap();
+    assert_eq!(resp_init.status(), StatusCode::OK);
+    let cookie_value = resp_init
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string();
+    assert_eq!(cookie_value.len(), 64);
+
+    // 2. Two GETs with the same cookie yield distinct 128-char masked tokens
+    let mut masked_tokens = Vec::new();
+    for _ in 0..2 {
+        let req = hyper::Request::builder()
+            .method("GET")
+            .uri("/")
+            .header(COOKIE, format!("csrftoken={cookie_value}"))
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = svc.ready().await.unwrap().call(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = http_body_util::BodyExt::collect(resp.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let tok = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(tok.len(), 128);
+        assert_ne!(tok, cookie_value);
+        masked_tokens.push(tok);
+    }
+    assert_ne!(masked_tokens[0], masked_tokens[1]);
+
+    // 3. Both masked tokens succeed via X-CSRFToken header and form body
+    let req_hdr = hyper::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(COOKIE, format!("csrftoken={cookie_value}"))
+        .header("X-CSRFToken", &masked_tokens[0])
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    assert_eq!(
+        svc.ready()
+            .await
+            .unwrap()
+            .call(req_hdr)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    let req_form = hyper::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(COOKIE, format!("csrftoken={cookie_value}"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(Full::new(Bytes::from(format!(
+            "csrfmiddlewaretoken={}",
+            masked_tokens[1]
+        ))))
+        .unwrap();
+    assert_eq!(
+        svc.ready()
+            .await
+            .unwrap()
+            .call(req_form)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // 4. Tampered masked token and masked token for a different secret are rejected (403)
+    let mut tampered_bytes = masked_tokens[0].as_bytes().to_vec();
+    tampered_bytes[10] = if tampered_bytes[10] == b'a' {
+        b'b'
+    } else {
+        b'a'
+    };
+    let tampered = String::from_utf8(tampered_bytes).unwrap();
+    let req_tampered = hyper::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(COOKIE, format!("csrftoken={cookie_value}"))
+        .header("X-CSRFToken", &tampered)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    assert_eq!(
+        svc.ready()
+            .await
+            .unwrap()
+            .call(req_tampered)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let wrong_masked = mask_csrf_token(&generate_csrf_token());
+    let req_wrong = hyper::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(COOKIE, format!("csrftoken={cookie_value}"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(Full::new(Bytes::from(format!(
+            "csrfmiddlewaretoken={wrong_masked}"
+        ))))
+        .unwrap();
+    assert_eq!(
+        svc.ready()
+            .await
+            .unwrap()
+            .call(req_wrong)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 5. Oversized cookie triggers regeneration of a fresh 64-char hex Set-Cookie
+    let oversized = "a".repeat(MAX_CSRF_SECRET_LEN + 20);
+    let req_oversized = hyper::Request::builder()
+        .method("GET")
+        .uri("/")
+        .header(COOKIE, format!("csrftoken={oversized}"))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp_oversized = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(req_oversized)
+        .await
+        .unwrap();
+    assert_eq!(resp_oversized.status(), StatusCode::OK);
+    let refreshed_cookie = resp_oversized
+        .headers()
+        .get(SET_COOKIE)
+        .expect("Oversized cookie should trigger fresh Set-Cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string();
+    assert_eq!(refreshed_cookie.len(), 64);
 }
 
 #[tokio::test]

@@ -54,9 +54,11 @@ impl ContextProcessor for StaticUrlProcessor {
 /// Injects `_csrf_token` (and `csrf_token_val`) from the incoming request when present.
 ///
 /// Uses `_csrf_token` rather than `csrf_token` so it does not shadow the
-/// built-in `{{ csrf_token() }}` template function. Checks the `X-CSRFToken`
-/// request header first, then falls back to the `csrftoken` cookie in the
-/// `Cookie` header.
+/// built-in `{{ csrf_token() }}` template function. Checks the per-request
+/// [`djangors_core::middleware::CsrfToken`] extension first (which carries the
+/// BREACH-masked token when `CsrfLayer` is installed), then falls back to the
+/// `X-CSRFToken` request header and the `csrftoken` cookie in the `Cookie`
+/// header.
 #[derive(Debug, Clone, Default)]
 pub struct CsrfContextProcessor {
     cookie_name: String,
@@ -78,6 +80,12 @@ impl CsrfContextProcessor {
     }
 
     fn extract_token(&self, req: &Request) -> Option<String> {
+        if let Some(tok) = req.ext::<djangors_core::middleware::CsrfToken>() {
+            let trimmed = tok.0.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
         if let Some(hdr) = req.header("x-csrftoken").and_then(|v| v.to_str().ok()) {
             let trimmed = hdr.trim();
             if !trimmed.is_empty() {

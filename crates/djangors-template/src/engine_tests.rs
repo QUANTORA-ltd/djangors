@@ -624,6 +624,33 @@ fn test_context_processors_and_render_with_request() {
 }
 
 #[test]
+fn test_csrf_context_processor_prefers_csrf_token_extension() {
+    use crate::context_processors::CsrfContextProcessor;
+    use bytes::Bytes;
+    use djangors_core::middleware::CsrfToken;
+    use djangors_core::Request;
+    use hyper::{HeaderMap, Method, Uri};
+
+    let mut engine = TemplateEngine::from_embedded(&[("form.html", "{{ csrf_token() }}")]).unwrap();
+    engine.add_context_processor(Arc::new(CsrfContextProcessor::new()));
+
+    let mut headers = HeaderMap::new();
+    headers.insert("cookie", "csrftoken=raw_cookie_secret".parse().unwrap());
+    let mut extensions = hyper::http::Extensions::new();
+    extensions.insert(CsrfToken("masked_per_request_token".to_string()));
+
+    let req = Request::new(Method::GET, Uri::from_static("/"), headers, Bytes::new())
+        .with_extensions(extensions);
+
+    let html = engine.render_with_request(&req, "form.html", ()).unwrap();
+    assert_eq!(
+        html,
+        r#"<input type="hidden" name="csrfmiddlewaretoken" value="masked_per_request_token">"#
+    );
+    assert!(!html.contains("raw_cookie_secret"));
+}
+
+#[test]
 fn test_function_querystring() {
     let engine = TemplateEngine::from_embedded(&[
         (

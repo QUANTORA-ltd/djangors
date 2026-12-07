@@ -791,30 +791,9 @@ impl Router {
             .with_state(self.state.clone())
             .with_extensions(parts.extensions);
 
-        if let Some(pending) = req.ext::<crate::middleware::CsrfPendingFormCheck>() {
-            let is_form_content_type = req
-                .header("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| ct.starts_with("application/x-www-form-urlencoded"));
-
-            let form_token = if is_form_content_type {
-                serde_urlencoded::from_bytes::<std::collections::HashMap<String, String>>(
-                    req.body_bytes().await,
-                )
-                .ok()
-                .and_then(|form| form.get("csrfmiddlewaretoken").cloned())
-            } else {
-                None
-            };
-
-            let valid = form_token
-                .map(|t| crate::middleware::constant_time_eq(t.as_bytes(), pending.0.as_bytes()))
-                .unwrap_or(false);
-
-            if !valid {
-                let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
-                return err.render_basic(&req).into_hyper();
-            }
+        if !verify_pending_csrf(&req).await {
+            let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
+            return err.render_basic(&req).into_hyper();
         }
 
         let req_clone = req.clone();
@@ -864,31 +843,10 @@ impl Router {
             .with_state(self.state.clone())
             .with_extensions(parts.extensions);
 
-        if let Some(pending) = req.ext::<crate::middleware::CsrfPendingFormCheck>() {
-            let is_form_content_type = req
-                .header("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| ct.starts_with("application/x-www-form-urlencoded"));
-
-            let form_token = if is_form_content_type {
-                serde_urlencoded::from_bytes::<std::collections::HashMap<String, String>>(
-                    req.body_bytes().await,
-                )
-                .ok()
-                .and_then(|form| form.get("csrfmiddlewaretoken").cloned())
-            } else {
-                None
-            };
-
-            let valid = form_token
-                .map(|t| crate::middleware::constant_time_eq(t.as_bytes(), pending.0.as_bytes()))
-                .unwrap_or(false);
-
-            if !valid {
-                let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
-                let resp = err.render(&req, debug);
-                return resp.into_hyper();
-            }
+        if !verify_pending_csrf(&req).await {
+            let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
+            let resp = err.render(&req, debug);
+            return resp.into_hyper();
         }
 
         let req_clone = req.clone();
@@ -942,31 +900,10 @@ impl Router {
             .with_state(self.state.clone())
             .with_extensions(parts.extensions);
 
-        if let Some(pending) = req.ext::<crate::middleware::CsrfPendingFormCheck>() {
-            let is_form_content_type = req
-                .header("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| ct.starts_with("application/x-www-form-urlencoded"));
-
-            let form_token = if is_form_content_type {
-                serde_urlencoded::from_bytes::<std::collections::HashMap<String, String>>(
-                    req.body_bytes().await,
-                )
-                .ok()
-                .and_then(|form| form.get("csrfmiddlewaretoken").cloned())
-            } else {
-                None
-            };
-
-            let valid = form_token
-                .map(|t| crate::middleware::constant_time_eq(t.as_bytes(), pending.0.as_bytes()))
-                .unwrap_or(false);
-
-            if !valid {
-                let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
-                let resp = err.render(&req, debug);
-                return resp.into_hyper_boxed();
-            }
+        if !verify_pending_csrf(&req).await {
+            let err = DjangorsError::Forbidden("CSRF token missing or invalid".to_string());
+            let resp = err.render(&req, debug);
+            return resp.into_hyper_boxed();
         }
 
         let req_clone = req.clone();
@@ -1033,6 +970,30 @@ where
             Ok(resp)
         })
     }
+}
+
+async fn verify_pending_csrf(req: &Request) -> bool {
+    let Some(pending) = req.ext::<crate::middleware::CsrfPendingFormCheck>() else {
+        return true;
+    };
+    let is_form_content_type = req
+        .header("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/x-www-form-urlencoded"));
+
+    let form_token = if is_form_content_type {
+        serde_urlencoded::from_bytes::<std::collections::HashMap<String, String>>(
+            req.body_bytes().await,
+        )
+        .ok()
+        .and_then(|form| form.get("csrfmiddlewaretoken").cloned())
+    } else {
+        None
+    };
+
+    form_token
+        .map(|t| crate::middleware::verify_csrf_token(&t, &pending.0))
+        .unwrap_or(false)
 }
 
 /// The `Content-Length` a client declared, when the header is present and valid.
