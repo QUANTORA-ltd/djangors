@@ -1213,29 +1213,19 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
         quote! {
             #[doc = #doc]
             pub async fn #name_ident(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
-                use djangors_orm::djangors_db::DbExecutor;
                 let payload = djangors_orm::Model::field_values(self);
-                Self::pre_delete_signal().send(payload.clone()).await;
-                let mut db_ref = db;
-                let dialect = db_ref.dialect();
-                let sql = format!(
-                    "DELETE FROM {} WHERE \"{}\" = {}",
-                    #table_name,
-                    #pk_col_str,
-                    dialect.placeholder(1)
-                );
                 let val = #delete_bind;
-                let bind_val = djangors_orm::BindValue::from(val);
-                let rows_affected = db_ref.conn().execute(&sql, &[bind_val]).await?;
-                if rows_affected == 0 {
-                    Err(djangors_orm::OrmError::NotFound {
-                        model: Self::meta().struct_name,
-                    })
-                } else {
-                    djangors_orm::query_cache::invalidate_table(#table_name);
-                    Self::post_delete_signal().send(payload).await;
-                    Ok(())
-                }
+                djangors_orm::runtime::delete_model_hard(
+                    #table_name,
+                    Self::meta().struct_name,
+                    #pk_col_str,
+                    djangors_orm::BindValue::from(val),
+                    db,
+                    Self::pre_delete_signal(),
+                    Self::post_delete_signal(),
+                    payload,
+                )
+                .await
             }
         }
     };
@@ -1246,36 +1236,20 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                 /// Soft-deletes the row: sets `deleted_at` to the current time instead of
                 /// removing it. Returns `OrmError::NotFound` if no live row matches the primary key.
                 pub async fn delete(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
-                    use djangors_orm::djangors_db::DbExecutor;
                     let payload = djangors_orm::Model::field_values(self);
-                    Self::pre_delete_signal().send(payload.clone()).await;
-                    let mut db_ref = db;
-                    let dialect = db_ref.dialect();
-                    let sql = format!(
-                        "UPDATE {} SET \"{}\" = {} WHERE \"{}\" = {} AND \"{}\" IS NULL",
-                        #table_name,
-                        #deleted_col,
-                        dialect.placeholder(1),
-                        #pk_col_str,
-                        dialect.placeholder(2),
-                        #deleted_col
-                    );
-                    let now = djangors_orm::expr::Value::DateTime(chrono::Utc::now());
                     let val = #delete_bind;
-                    let bind_values = vec![
-                        djangors_orm::BindValue::from(now),
+                    djangors_orm::runtime::delete_model_soft(
+                        #table_name,
+                        Self::meta().struct_name,
+                        #deleted_col,
+                        #pk_col_str,
                         djangors_orm::BindValue::from(val),
-                    ];
-                    let rows_affected = db_ref.conn().execute(&sql, &bind_values).await?;
-                    if rows_affected == 0 {
-                        Err(djangors_orm::OrmError::NotFound {
-                            model: Self::meta().struct_name,
-                        })
-                    } else {
-                        djangors_orm::query_cache::invalidate_table(#table_name);
-                        Self::post_delete_signal().send(payload).await;
-                        Ok(())
-                    }
+                        db,
+                        Self::pre_delete_signal(),
+                        Self::post_delete_signal(),
+                        payload,
+                    )
+                    .await
                 }
             };
             let force = hard_delete_method(
@@ -1287,42 +1261,21 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                 /// Restores a soft-deleted row by setting `deleted_at` back to `NULL`. Returns
                 /// `OrmError::NotFound` if no soft-deleted row matches the primary key.
                 pub async fn restore(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
-                    use djangors_orm::djangors_db::DbExecutor;
-                    Self::pre_save_signal().send(djangors_orm::Model::field_values(self)).await;
-                    let mut db_ref = db;
-                    let dialect = db_ref.dialect();
-                    let sql = format!(
-                        "UPDATE {} SET \"{}\" = NULL WHERE \"{}\" = {} AND \"{}\" IS NOT NULL",
+                    let val = #delete_bind;
+                    let row = djangors_orm::runtime::restore_model(
                         #table_name,
+                        Self::meta().struct_name,
                         #deleted_col,
                         #pk_col_str,
-                        dialect.placeholder(1),
-                        #deleted_col
-                    );
-                    let val = #delete_bind;
-                    let bind_val = djangors_orm::BindValue::from(val);
-                    let rows_affected = db_ref.conn().execute(&sql, &[bind_val]).await?;
-                    if rows_affected == 0 {
-                        Err(djangors_orm::OrmError::NotFound {
-                            model: Self::meta().struct_name,
-                        })
-                    } else {
-                        djangors_orm::query_cache::invalidate_table(#table_name);
-                        let select_sql = format!(
-                            "SELECT * FROM {} WHERE \"{}\" = {}",
-                            #table_name,
-                            #pk_col_str,
-                            dialect.placeholder(1)
-                        );
-                        let val = #delete_bind;
-                        let row = db_ref
-                            .conn()
-                            .fetch_one(&select_sql, &[djangors_orm::BindValue::from(val)])
-                            .await?;
-                        let restored = Self::from_row(&row)?;
-                        Self::post_save_signal().send(djangors_orm::Model::field_values(&restored)).await;
-                        Ok(())
-                    }
+                        djangors_orm::BindValue::from(val),
+                        db,
+                        Self::pre_save_signal(),
+                        djangors_orm::Model::field_values(self),
+                    )
+                    .await?;
+                    let restored = Self::from_row(&row)?;
+                    Self::post_save_signal().send(djangors_orm::Model::field_values(&restored)).await;
+                    Ok(())
                 }
             };
             quote! {
@@ -1495,30 +1448,19 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
             /// set to true are ignored during insertion and populated by the database.
             /// Returns a new instance populated from the inserted database row.
             pub async fn save(&self, db: &djangors_orm::djangors_db::Database) -> Result<Self, djangors_orm::OrmError> {
-                use djangors_orm::djangors_db::DbExecutor;
-                Self::pre_save_signal().send(djangors_orm::Model::field_values(self)).await;
-                let mut db_ref = db;
-                let dialect = db_ref.dialect();
                 let save_cols: Vec<&str> = vec![#(#save_cols_vec),*];
-                let placeholders: Vec<String> = (1..=save_cols.len()).map(|i| dialect.placeholder(i)).collect();
-                let save_cols_quoted: Vec<String> = save_cols.iter().map(|c| format!("\"{}\"", c)).collect();
-                // A model whose only field is an auto primary key has no columns to insert;
-                // `INSERT INTO t () VALUES ()` is invalid SQL on PostgreSQL and SQLite.
-                let sql = if save_cols.is_empty() {
-                    format!("INSERT INTO {} DEFAULT VALUES RETURNING *", #table_name)
-                } else {
-                    format!(
-                        "INSERT INTO {} ({}) VALUES ({}) RETURNING *",
-                        #table_name,
-                        save_cols_quoted.join(", "),
-                        placeholders.join(", ")
-                    )
-                };
                 let mut bind_values = Vec::new();
                 #(#save_bind_stmts)*
-                let row = db_ref.conn().fetch_one(&sql, &bind_values).await?;
+                let row = djangors_orm::runtime::insert_model(
+                    #table_name,
+                    &save_cols,
+                    &bind_values,
+                    db,
+                    Self::pre_save_signal(),
+                    djangors_orm::Model::field_values(self),
+                )
+                .await?;
                 let saved = Self::from_row(&row)?;
-                djangors_orm::query_cache::invalidate_table(#table_name);
                 Self::post_save_signal().send(djangors_orm::Model::field_values(&saved)).await;
                 Ok(saved)
             }
@@ -1528,36 +1470,21 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
             /// Every non-primary-key column is set to the instance's current field values,
             /// matching on the primary key. Returns `OrmError::NotFound` if no row was updated.
             pub async fn update(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
-                use djangors_orm::djangors_db::DbExecutor;
-                Self::pre_save_signal().send(djangors_orm::Model::field_values(self)).await;
-                let mut db_ref = db;
-                let dialect = db_ref.dialect();
                 let update_cols: Vec<&str> = vec![#(#update_cols_vec),*];
-                let set_clauses: Vec<String> = update_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, col)| format!("\"{}\" = {}", col, dialect.placeholder(i + 1)))
-                    .collect();
-                let pk_placeholder = dialect.placeholder(update_cols.len() + 1);
-                let sql = format!(
-                    "UPDATE {} SET {} WHERE \"{}\" = {}",
-                    #table_name,
-                    set_clauses.join(", "),
-                    #pk_col_str,
-                    pk_placeholder
-                );
                 let mut bind_values = Vec::new();
                 #(#update_bind_stmts)*
-                let rows_affected = db_ref.conn().execute(&sql, &bind_values).await?;
-                if rows_affected == 0 {
-                    Err(djangors_orm::OrmError::NotFound {
-                        model: Self::meta().struct_name,
-                    })
-                } else {
-                    djangors_orm::query_cache::invalidate_table(#table_name);
-                    Self::post_save_signal().send(djangors_orm::Model::field_values(self)).await;
-                    Ok(())
-                }
+                djangors_orm::runtime::update_model(
+                    #table_name,
+                    Self::meta().struct_name,
+                    &update_cols,
+                    #pk_col_str,
+                    &bind_values,
+                    db,
+                    Self::pre_save_signal(),
+                    Self::post_save_signal(),
+                    djangors_orm::Model::field_values(self),
+                )
+                .await
             }
 
             #delete_methods

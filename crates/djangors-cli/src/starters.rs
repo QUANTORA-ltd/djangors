@@ -70,7 +70,7 @@ pub(crate) fn generate_starter_files(
                  djangors-db = {db_dep}\n\
                  djangors-rest = {rest_dep}\n\
                  serde = {{ version = \"1\", features = [\"derive\"] }}\n\
-                 tokio = {{ version = \"1\", features = [\"full\"] }}\n\
+                 tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"signal\"] }}\n\
                  tower = {{ version = \"0.5\", features = [\"util\"] }}"
             );
             let main_rs = format!(
@@ -145,7 +145,7 @@ async fn main() -> Result<(), DjangorsError> {{
                  djangors-db = {db_dep}\n\
                  djangors-template = {template_dep}\n\
                  serde = {{ version = \"1\", features = [\"derive\"] }}\n\
-                 tokio = {{ version = \"1\", features = [\"full\"] }}\n\
+                 tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"signal\"] }}\n\
                  tower = {{ version = \"0.5\", features = [\"util\"] }}"
             );
             let main_rs = format!(
@@ -244,7 +244,7 @@ async fn main() -> Result<(), DjangorsError> {{
                 "djangors-core = {core_dep}\n\
                  djangors-db = {db_dep}\n\
                  serde = {{ version = \"1\", features = [\"derive\"] }}\n\
-                 tokio = {{ version = \"1\", features = [\"full\"] }}\n\
+                 tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"signal\"] }}\n\
                  tower = {{ version = \"0.5\", features = [\"util\"] }}"
             );
             let main_rs = format!(
@@ -319,12 +319,23 @@ async fn main() -> Result<(), DjangorsError> {{
             })
         }
         StarterKit::Saas => {
-            let djangors_dep = dep_spec(dep, "djangors");
+            let djangors_dep = match dep {
+                CoreDependency::Path(crates_dir) => format!(
+                    "{{ path = \"{}/djangors\", default-features = false, features = [\"sqlite\", \"postgres\", \"admin\", \"auth\", \"sessions\", \"flags\", \"notifications\", \"mail\"] }}",
+                    crates_dir.to_string_lossy()
+                ),
+                CoreDependency::Version(version) => format!(
+                    "{{ version = \"{version}\", default-features = false, features = [\"sqlite\", \"postgres\", \"admin\", \"auth\", \"sessions\", \"flags\", \"notifications\", \"mail\"] }}"
+                ),
+            };
             let deps = format!(
                 "djangors = {djangors_dep}\n\
                  djangors-db = {db_dep}\n\
-                 tokio = {{ version = \"1\", features = [\"full\"] }}\n\
-                 tower = {{ version = \"0.5\", features = [\"util\"] }}"
+                 tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"signal\"] }}\n\
+                 tower = {{ version = \"0.5\", features = [\"util\"] }}\n\
+\n\
+[features]\n\
+fast-dev = [\"djangors/dynamic_linking\"]"
             );
             let main_rs = r#"use djangors::admin::AdminSite;
 use djangors::auth::AuthBackend;

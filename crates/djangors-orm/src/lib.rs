@@ -21,6 +21,8 @@ pub mod meta;
 pub mod query_cache;
 /// Type-safe fluent QuerySet query builder.
 pub mod queryset;
+/// Non-generic runtime CRUD helpers for `#[derive(Model)]`.
+pub mod runtime;
 /// Model lifecycle signals.
 pub mod signals;
 /// Vector embedding type and similarity distance metrics.

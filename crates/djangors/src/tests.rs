@@ -25,4 +25,6 @@ fn framework_modules_expose_public_items() {
     let _ = std::mem::size_of::<crate::mail::ConsoleBackend>();
     #[cfg(feature = "i18n")]
     let _ = std::mem::size_of::<crate::i18n::Catalog>();
+    #[cfg(feature = "dynamic_linking")]
+    assert!(djangors_dylib::is_dynamic_linked());
 }

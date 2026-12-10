@@ -86,3 +86,56 @@ async fn service_not_found() {
     let resp = router.oneshot(hyper_req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn middleware_stack_chains_multiple_layers() {
+    use crate::middleware::{request_id_layer, security_headers_layer};
+    use hyper::body::Incoming;
+
+    let router = Router::new().get("/hello", hello_handler);
+    let stack = MiddlewareStack::new(router, true)
+        .layer(security_headers_layer())
+        .layer(request_id_layer());
+
+    // Verify MiddlewareStack implements tower::Service<hyper::Request<Incoming>> + Clone
+    let _cloned = stack.clone();
+    fn assert_service_bound<S>(_: &S)
+    where
+        S: Service<
+                hyper::Request<Incoming>,
+                Response = hyper::Response<Full<Bytes>>,
+                Error = Infallible,
+            > + Clone
+            + Send
+            + 'static,
+        S::Future: Send + 'static,
+    {
+    }
+    assert_service_bound(&stack);
+    assert_service_bound(&stack.into_service());
+
+    // Exercise request dispatch through boxed layers using security_headers_layer.
+    let svc = BoxCloneService::new(tower::service_fn(
+        move |req: hyper::Request<Full<Bytes>>| {
+            let router = Router::new().get("/hello", hello_handler);
+            async move { Ok::<_, Infallible>(router.dispatch(req).await) }
+        },
+    ));
+    let mut layered = BoxCloneService::new(security_headers_layer().layer(svc));
+
+    let hyper_req = hyper::Request::builder()
+        .method(Method::GET)
+        .uri("/hello")
+        .body(http_body_util::Full::new(Bytes::new()))
+        .unwrap();
+
+    let resp = layered
+        .ready()
+        .await
+        .unwrap()
+        .call(hyper_req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().contains_key("x-content-type-options"));
+}

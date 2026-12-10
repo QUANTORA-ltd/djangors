@@ -139,7 +139,7 @@ path = "src/main.rs"
 [dependencies]
 djangors-core = {djangors_core_dep}
 djangors-db = {djangors_db_dep}
-tokio = {{ version = "1", features = ["full"] }}
+tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "signal"] }}
 tower = {{ version = "0.5", features = ["util"] }}
 
 [profile.dev]
@@ -410,7 +410,17 @@ Then visit http://127.0.0.1:8000/.
 /// python subpackages, and allows immediate compilation without needing workspace coordination.
 /// Users are then prompted to perform the simple manual wiring steps (adding `mod <name>;` to
 /// their `src/main.rs` and mounting the routes).
+#[allow(dead_code)]
 pub fn new_app(name: &str) -> Result<(), String> {
+    new_app_with_options(name, false)
+}
+
+/// Create a new app within a project, either as a `src/<name>/` module or as an isolated
+/// workspace crate under `apps/<name>/` (`--crate`).
+pub fn new_app_with_options(name: &str, as_crate: bool) -> Result<(), String> {
+    if as_crate {
+        return new_app_crate(name);
+    }
     require_project_root()?;
     validate_project_name(name)?;
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -490,8 +500,364 @@ pub async fn index(_req: Request, _params: PathParams) -> Result<Response, Djang
     Ok(())
 }
 
+fn app_crate_dep_spec(dep: &CoreDependency, pkg: &str) -> String {
+    match dep {
+        CoreDependency::Path(crates_dir) => {
+            format!("{{ path = \"{}/{pkg}\" }}", crates_dir.to_string_lossy())
+        }
+        CoreDependency::Version(version) => format!("\"{version}\""),
+    }
+}
+
+pub(crate) fn add_workspace_member_to_manifest(
+    manifest_toml: &str,
+    member: &str,
+) -> Result<String, String> {
+    if manifest_toml.contains(&format!("\"{member}\"")) {
+        return Ok(manifest_toml.to_string());
+    }
+
+    if let Some(ws_idx) = manifest_toml.find("[workspace]") {
+        let after_ws = &manifest_toml[ws_idx..];
+        if let Some(rel_members) = after_ws.find("members") {
+            let abs_members = ws_idx + rel_members;
+            if let Some(rel_open) = manifest_toml[abs_members..].find('[') {
+                let open_idx = abs_members + rel_open;
+                if let Some(rel_close) = manifest_toml[open_idx..].find(']') {
+                    let close_idx = open_idx + rel_close;
+                    let inside = manifest_toml[open_idx + 1..close_idx].trim();
+                    let sep = if inside.is_empty() || inside.ends_with(',') {
+                        ""
+                    } else {
+                        ", "
+                    };
+                    let mut out = String::with_capacity(manifest_toml.len() + member.len() + 6);
+                    out.push_str(&manifest_toml[..close_idx]);
+                    out.push_str(sep);
+                    out.push('"');
+                    out.push_str(member);
+                    out.push('"');
+                    out.push_str(&manifest_toml[close_idx..]);
+                    return Ok(out);
+                }
+            }
+        }
+        return Err(
+            "root Cargo.toml has [workspace] without an inline `members = [...]` array; add the member manually".to_string(),
+        );
+    }
+
+    let mut out = manifest_toml.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("\n[workspace]\nmembers = [\".\", \"{member}\"]\n"));
+    Ok(out)
+}
+
+fn new_app_crate(name: &str) -> Result<(), String> {
+    require_project_root()?;
+    validate_project_name(name)?;
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!(
+            "invalid app name '{name}': Rust crate/module names may only contain ASCII letters, numbers, and underscores"
+        ));
+    }
+    if name.chars().next().is_none_or(|c| c.is_ascii_digit()) {
+        return Err(format!(
+            "invalid app name '{name}': app names cannot start with a digit"
+        ));
+    }
+
+    let app_rel = format!("apps/{name}");
+    let app_dir = Path::new(&app_rel);
+    if app_dir.exists() {
+        return Err(format!("destination '{app_rel}' already exists"));
+    }
+    let src_dir = app_dir.join("src");
+    std::fs::create_dir_all(&src_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", src_dir.display()))?;
+
+    let dep = resolve_core_dependency();
+    let core_dep = app_crate_dep_spec(&dep, "djangors-core");
+    let db_dep = app_crate_dep_spec(&dep, "djangors-db");
+    let orm_dep = app_crate_dep_spec(&dep, "djangors-orm");
+    let macros_dep = app_crate_dep_spec(&dep, "djangors-macros");
+
+    let app_cargo = format!(
+        r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+djangors-core = {core_dep}
+djangors-db = {db_dep}
+djangors-orm = {orm_dep}
+djangors-macros = {macros_dep}
+"#
+    );
+    std::fs::write(app_dir.join("Cargo.toml"), app_cargo)
+        .map_err(|e| format!("failed to write '{app_rel}/Cargo.toml': {e}"))?;
+
+    let files = [
+        (
+            "lib.rs",
+            "pub mod admin;\npub mod models;\npub mod views;\n".to_string(),
+        ),
+        (
+            "models.rs",
+            format!(
+                r#"//! Models for the `{name}` workspace app crate.
+// use djangors_macros::Model;
+//
+// #[derive(Model, Debug, Clone)]
+// #[djangors(app = "{name}", table_name = "{name}_item")]
+// pub struct Item {{
+//     #[djangors(primary_key, auto)]
+//     pub id: i64,
+//     #[djangors(max_length = 100)]
+//     pub title: String,
+// }}
+"#
+            ),
+        ),
+        (
+            "views.rs",
+            format!(
+                r#"use djangors_core::{{DjangorsError, PathParams, Request, Response, StatusCode}};
+
+pub async fn index(_req: Request, _params: PathParams) -> Result<Response, DjangorsError> {{
+    Ok(Response::text(StatusCode::OK, "Welcome to {name}"))
+}}
+"#
+            ),
+        ),
+        (
+            "admin.rs",
+            "//! Admin registrations for this app crate.\n".to_string(),
+        ),
+    ];
+    for (file, content) in files {
+        std::fs::write(src_dir.join(file), content)
+            .map_err(|e| format!("failed to write '{app_rel}/src/{file}': {e}"))?;
+    }
+
+    let root_manifest = std::fs::read_to_string("Cargo.toml")
+        .map_err(|e| format!("failed to read Cargo.toml: {e}"))?;
+    let updated_manifest = add_workspace_member_to_manifest(&root_manifest, &app_rel)?;
+    std::fs::write("Cargo.toml", updated_manifest)
+        .map_err(|e| format!("failed to update Cargo.toml: {e}"))?;
+
+    println!("[dj new-app] created workspace app crate '{app_rel}/'");
+    println!(
+        "[dj new-app] next: add '{name} = {{ path = \"{app_rel}\" }}' to [dependencies] in Cargo.toml and mount its routes"
+    );
+    Ok(())
+}
+
+/// Classification of a changed file under `dj run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeKind {
+    /// Only templates or static assets changed — browser can reload without recompiling Rust.
+    AssetOnly,
+    /// Rust source or Cargo manifest changed — rebuild and restart the dev server binary.
+    RustRebuild,
+}
+
+pub(crate) fn classify_changed_path(path: &Path) -> Option<ChangeKind> {
+    let mut comps = path.components().filter_map(|c| match c {
+        std::path::Component::Normal(s) => s.to_str(),
+        _ => None,
+    });
+    let first = comps.next()?;
+    if first == "target" || first == ".git" {
+        return None;
+    }
+    if first == "templates" || first == "static" {
+        return Some(ChangeKind::AssetOnly);
+    }
+    if first == "Cargo.toml" || first == "Cargo.lock" || first == "src" || first == "apps" {
+        return Some(ChangeKind::RustRebuild);
+    }
+    None
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FastDevToolchain {
+    pub dylib_feature: Option<String>,
+    pub linker: Option<&'static str>,
+    pub has_cranelift: bool,
+    pub has_sccache: bool,
+}
+
+pub(crate) fn manifest_fast_dev_feature(manifest_toml: &str) -> Option<String> {
+    let value: toml::Value = toml::from_str(manifest_toml).ok()?;
+    if let Some(features) = value.get("features").and_then(toml::Value::as_table) {
+        if features.contains_key("fast-dev") {
+            return Some("fast-dev".to_string());
+        }
+        if features.contains_key("dynamic_linking") {
+            return Some("dynamic_linking".to_string());
+        }
+    }
+    if let Some(pkg) = value.get("dependencies").and_then(|d| d.get("djangors")) {
+        let pkg_name = pkg
+            .as_table()
+            .and_then(|t| t.get("package"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or("djangors");
+        if pkg_name == "djangors" {
+            return Some("djangors/dynamic_linking".to_string());
+        }
+    }
+    None
+}
+
+fn command_exists(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(bin);
+        candidate.is_file()
+    })
+}
+
+fn detect_nightly_cranelift() -> bool {
+    let Ok(out) = std::process::Command::new("rustup")
+        .args(["component", "list", "--toolchain", "nightly", "--installed"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .lines()
+        .any(|line| line.trim().starts_with("rustc-codegen-cranelift"))
+}
+
+pub(crate) fn detect_fast_dev_toolchain(manifest_toml: &str) -> FastDevToolchain {
+    let linker = if command_exists("wild") {
+        Some("wild")
+    } else if command_exists("mold") {
+        Some("mold")
+    } else {
+        None
+    };
+    FastDevToolchain {
+        dylib_feature: manifest_fast_dev_feature(manifest_toml),
+        linker,
+        has_cranelift: detect_nightly_cranelift(),
+        has_sccache: command_exists("sccache"),
+    }
+}
+
+pub(crate) fn build_cargo_command(
+    package: &str,
+    fast: bool,
+    toolchain: &FastDevToolchain,
+) -> (std::process::Command, PathBuf) {
+    let mut cmd = std::process::Command::new("cargo");
+    let use_nightly = fast && toolchain.has_cranelift;
+    if use_nightly {
+        cmd.arg("+nightly");
+    }
+    cmd.args(["build", "--bin", package]);
+
+    if fast {
+        if let Some(ref feat) = toolchain.dylib_feature {
+            cmd.args(["--features", feat]);
+        }
+    }
+
+    let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    let mut needs_isolated_target = false;
+    if fast {
+        if let Some(linker) = toolchain.linker {
+            if !rustflags.is_empty() {
+                rustflags.push(' ');
+            }
+            rustflags.push_str(&format!("-C link-arg=-fuse-ld={linker}"));
+            needs_isolated_target = true;
+        }
+        if toolchain.has_cranelift {
+            if !rustflags.is_empty() {
+                rustflags.push(' ');
+            }
+            rustflags.push_str("-Zcodegen-backend=cranelift");
+            needs_isolated_target = true;
+        }
+    }
+
+    let target_dir = if let Ok(existing) = std::env::var("CARGO_TARGET_DIR") {
+        PathBuf::from(existing)
+    } else if needs_isolated_target {
+        let dir = PathBuf::from("target/fast-dev");
+        cmd.env("CARGO_TARGET_DIR", &dir);
+        dir
+    } else {
+        PathBuf::from("target")
+    };
+
+    if needs_isolated_target {
+        cmd.env("RUSTFLAGS", rustflags);
+    }
+
+    (cmd, target_dir)
+}
+
+fn rustc_target_libdir() -> Option<PathBuf> {
+    let out = std::process::Command::new("rustc")
+        .args(["--print", "target-libdir"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+pub(crate) fn dylib_env_for_target(
+    target_dir: &Path,
+    rustc_libdir: Option<&Path>,
+    existing: Option<&str>,
+) -> (&'static str, String) {
+    let var = if cfg!(target_os = "macos") {
+        "DYLD_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    let mut parts: Vec<String> = vec![target_dir.join("debug/deps").to_string_lossy().into_owned()];
+    if let Some(libdir) = rustc_libdir {
+        parts.push(libdir.to_string_lossy().into_owned());
+    }
+    if let Some(prev) = existing {
+        if !prev.is_empty() {
+            parts.push(prev.to_string());
+        }
+    }
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    (var, parts.join(sep))
+}
+
 /// Start the dev server with file watching and browser live reload.
+#[allow(dead_code)]
 pub fn run(port: u16) -> Result<(), String> {
+    run_with_options(port, false)
+}
+
+/// Start the dev server with optional `--fast` accelerators (dynamic linking, Cranelift, wild/mold).
+pub fn run_with_options(port: u16, fast: bool) -> Result<(), String> {
     require_project_root()?;
     let manifest = std::fs::read_to_string("Cargo.toml").map_err(|e| e.to_string())?;
     let value: toml::Value =
@@ -503,31 +869,91 @@ pub fn run(port: u16) -> Result<(), String> {
         .ok_or_else(|| "Cargo.toml has no [package].name".to_string())?
         .to_string();
 
+    let toolchain = if fast {
+        let tc = detect_fast_dev_toolchain(&manifest);
+        let mut active = Vec::new();
+        if let Some(ref f) = tc.dylib_feature {
+            active.push(format!("dylib({f})"));
+        }
+        if let Some(l) = tc.linker {
+            active.push(l.to_string());
+        }
+        if tc.has_cranelift {
+            active.push("cranelift".to_string());
+        }
+        if tc.has_sccache {
+            active.push("sccache".to_string());
+        }
+        if active.is_empty() {
+            println!(
+                "[dj run --fast] no extra accelerators detected; run `dj doctor` for setup tips"
+            );
+        } else {
+            println!("[dj run --fast] accelerators: {}", active.join(", "));
+        }
+        tc
+    } else {
+        FastDevToolchain::default()
+    };
+
     let (lr_port, lr_tx) = start_live_reload_server(port.saturating_add(1));
+    let rustc_libdir = rustc_target_libdir();
+
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+    let mut watcher_opt = notify::recommended_watcher(tx).ok();
+    if let Some(ref mut watcher) = watcher_opt {
+        use notify::Watcher;
+        for dir in ["src", "apps", "templates", "static"] {
+            let p = Path::new(dir);
+            if p.exists() {
+                let _ = watcher.watch(p, notify::RecursiveMode::Recursive);
+            }
+        }
+        let manifest_path = Path::new("Cargo.toml");
+        if manifest_path.exists() {
+            let _ = watcher.watch(manifest_path, notify::RecursiveMode::NonRecursive);
+        }
+    }
 
     let source = Path::new("src");
+    let apps = Path::new("apps");
     let templates = Path::new("templates");
+    let static_dir = Path::new("static");
     let mut child = None;
     let mut needs_build = true;
-    let mut last_mtime = project_mtime(source)
-        .max(project_mtime(templates))
+    let mut last_rust_mtime = project_mtime(source)
+        .max(project_mtime(apps))
         .max(file_mtime(Path::new("Cargo.toml")));
-    // v1 has no signal-handling dependency in the workspace; Ctrl-C may leave the child running.
+    let mut last_asset_mtime = project_mtime(templates).max(project_mtime(static_dir));
+
     loop {
         if child.is_none() && needs_build {
             println!("[dj run] building...");
-            let status = std::process::Command::new("cargo")
-                .arg("build")
+            let (mut build_cmd, target_dir) = build_cargo_command(&package, fast, &toolchain);
+            let status = build_cmd
                 .status()
                 .map_err(|e| format!("failed to run cargo build: {e}"))?;
             needs_build = false;
             if status.success() {
-                let binary = Path::new("target/debug").join(&package);
+                let binary = target_dir.join("debug").join(&package);
                 let mut cmd = std::process::Command::new(binary);
                 cmd.env("DJANGORS_PORT", port.to_string());
                 if let Some(p) = lr_port {
                     cmd.env("DJANGORS_LIVERELOAD_PORT", p.to_string());
                 }
+                let env_name = if cfg!(target_os = "macos") {
+                    "DYLD_LIBRARY_PATH"
+                } else {
+                    "LD_LIBRARY_PATH"
+                };
+                let existing_lib = std::env::var(env_name).ok();
+                let (k, v) = dylib_env_for_target(
+                    &target_dir,
+                    rustc_libdir.as_deref(),
+                    existing_lib.as_deref(),
+                );
+                cmd.env(k, v);
                 match cmd.spawn() {
                     Ok(process) => {
                         child = Some(process);
@@ -542,20 +968,143 @@ pub fn run(port: u16) -> Result<(), String> {
                 println!("[dj run] build failed, watching for changes...");
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
-        let current = project_mtime(source)
-            .max(project_mtime(templates))
-            .max(file_mtime(Path::new("Cargo.toml")));
-        if current > last_mtime {
-            last_mtime = current;
-            println!("[dj run] change detected, rebuilding...");
-            if let Some(mut process) = child.take() {
-                let _ = process.kill();
-                let _ = process.wait();
+
+        if watcher_opt.is_some() {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(Ok(first_event)) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let mut kind: Option<ChangeKind> = None;
+                    let mut handle_event = |ev: notify::Event| {
+                        for path in &ev.paths {
+                            let rel = path.strip_prefix(&cwd).unwrap_or(path);
+                            match classify_changed_path(rel) {
+                                Some(ChangeKind::RustRebuild) => {
+                                    kind = Some(ChangeKind::RustRebuild);
+                                }
+                                Some(ChangeKind::AssetOnly) if kind.is_none() => {
+                                    kind = Some(ChangeKind::AssetOnly);
+                                }
+                                Some(ChangeKind::AssetOnly) | None => {}
+                            }
+                        }
+                    };
+                    handle_event(first_event);
+                    while let Ok(Ok(ev)) = rx.try_recv() {
+                        handle_event(ev);
+                    }
+                    match kind {
+                        Some(ChangeKind::RustRebuild) => {
+                            println!("[dj run] change detected, rebuilding...");
+                            if let Some(mut process) = child.take() {
+                                let _ = process.kill();
+                                let _ = process.wait();
+                            }
+                            needs_build = true;
+                        }
+                        Some(ChangeKind::AssetOnly) => {
+                            println!("[dj run] template/asset changed, reloading browser...");
+                            if let Some(tx) = &lr_tx {
+                                let _ = tx.send("reload".to_string());
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    watcher_opt = None;
+                }
             }
-            needs_build = true;
+        } else {
+            std::thread::sleep(Duration::from_millis(500));
+            let current_rust = project_mtime(source)
+                .max(project_mtime(apps))
+                .max(file_mtime(Path::new("Cargo.toml")));
+            let current_asset = project_mtime(templates).max(project_mtime(static_dir));
+            if current_rust > last_rust_mtime {
+                last_rust_mtime = current_rust;
+                last_asset_mtime = current_asset;
+                println!("[dj run] change detected, rebuilding...");
+                if let Some(mut process) = child.take() {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                }
+                needs_build = true;
+            } else if current_asset > last_asset_mtime {
+                last_asset_mtime = current_asset;
+                println!("[dj run] template/asset changed, reloading browser...");
+                if let Some(tx) = &lr_tx {
+                    let _ = tx.send("reload".to_string());
+                }
+            }
         }
     }
+}
+
+pub(crate) fn format_doctor_report(
+    toolchain: &FastDevToolchain,
+    project_manifest: Option<&str>,
+) -> String {
+    let mut lines = Vec::new();
+    lines.push("Djangors Build Speed Doctor".to_string());
+    lines.push("===========================".to_string());
+
+    let linker_status = match toolchain.linker {
+        Some(l) => format!("OK ({l} detected on PATH)"),
+        None => {
+            "INFO (using rustc default rust-lld; install `wild` or `mold` for faster dev linking)"
+                .to_string()
+        }
+    };
+    lines.push(format!("Linker:    {linker_status}"));
+
+    let cranelift_status = if toolchain.has_cranelift {
+        "OK (nightly rustc-codegen-cranelift installed)"
+    } else {
+        "MISSING (install with: rustup toolchain install nightly && rustup component add rustc-codegen-cranelift-preview --toolchain nightly)"
+    };
+    lines.push(format!("Cranelift: {cranelift_status}"));
+
+    let sccache_status = if toolchain.has_sccache {
+        "OK (sccache detected on PATH)"
+    } else {
+        "MISSING (install with: cargo install sccache --locked)"
+    };
+    lines.push(format!("sccache:   {sccache_status}"));
+
+    if let Some(manifest) = project_manifest {
+        lines.push(String::new());
+        lines.push("Project Cargo.toml:".to_string());
+        if manifest.contains("features = [\"full\"]") || manifest.contains("features = ['full']") {
+            lines.push("  WARN: tokio uses features = [\"full\"]; prefer [\"rt-multi-thread\", \"macros\", \"signal\"]".to_string());
+        } else {
+            lines.push("  OK:   tokio features are trimmed".to_string());
+        }
+        if manifest.contains("[profile.dev]") && manifest.contains("line-tables-only") {
+            lines.push("  OK:   [profile.dev] uses line-tables-only".to_string());
+        } else {
+            lines.push("  WARN: [profile.dev] missing debug = \"line-tables-only\"".to_string());
+        }
+        match &toolchain.dylib_feature {
+            Some(feat) => lines.push(format!(
+                "  OK:   dynamic linking ready via `{feat}` (`dj run --fast`)"
+            )),
+            None => lines.push(
+                "  TIP:  add `fast-dev = [\"djangors/dynamic_linking\"]` for fast dev relinks"
+                    .to_string(),
+            ),
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// Inspect local toolchain and project configuration for build-speed optimizations.
+pub fn doctor() -> Result<(), String> {
+    let manifest = std::fs::read_to_string("Cargo.toml").ok();
+    let tc = detect_fast_dev_toolchain(manifest.as_deref().unwrap_or(""));
+    println!("{}", format_doctor_report(&tc, manifest.as_deref()));
+    Ok(())
 }
 
 /// Starts a background WebSocket live-reload server for `dj run` on `preferred_port`

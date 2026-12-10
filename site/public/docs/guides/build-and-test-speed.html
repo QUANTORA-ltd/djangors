@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-e97dfbab.js";
+            window.path_to_searchindex_js = "../searchindex-7002954a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -377,6 +377,41 @@ SCCACHE_CACHE_SIZE = "4G"
 <p>Run it manually or via a <code>systemd --user</code> timer every 15 minutes:</p>
 <pre><code class="language-bash">./scripts/trim-target.sh 4096
 </code></pre>
+<hr>
+<h2 id="9-djangors-v12-fast-compilation-architecture"><a class="header" href="#9-djangors-v12-fast-compilation-architecture">9. Djangors v1.2 Fast-Compilation Architecture</a></h2>
+<p>Djangors 1.2 attacks Rust’s two main inner-loop bottlenecks—<strong>LLVM monomorphization</strong> and <strong>static re-linking</strong>—so warm edit-save-reload cycles feel near-instant while <code>--release</code> still produces a single ~4–11 MiB static binary:</p>
+<h3 id="1-dynamic-linking-in-dev-djangors-dylib--dynamic_linking"><a class="header" href="#1-dynamic-linking-in-dev-djangors-dylib--dynamic_linking">1. Dynamic Linking in Dev (<code>djangors-dylib</code> / <code>dynamic_linking</code>)</a></h3>
+<p>Enable <code>dynamic_linking</code> only in a dev feature (never in <code>--release</code>):</p>
+<pre><code class="language-toml">[dependencies]
+djangors = { version = "1.2.0", default-features = false, features = ["web"] }
+
+[features]
+fast-dev = ["djangors/dynamic_linking"]
+</code></pre>
+<p>Or pick a lean preset (<code>web</code> for SQLite + templates + auth + forms + sessions + staticfiles; <code>api</code> for Postgres + migrations + REST + auth) instead of all 26 default batteries.</p>
+<h3 id="2-dj-run---fast-instant-template-reload--dj-doctor"><a class="header" href="#2-dj-run---fast-instant-template-reload--dj-doctor">2. <code>dj run --fast</code>, Instant Template Reload, &amp; <code>dj doctor</code></a></h3>
+<ul>
+<li><strong><code>dj run</code></strong> uses OS file-system events (<code>notify</code>), builds only <code>--bin &lt;package&gt;</code> (skipping <code>src/bin/seed.rs</code>), and reloads <code>templates/</code> + <code>static/</code> edits over WebSockets in milliseconds without invoking Cargo (<code>TemplateEngine</code> automatically clears its template cache when <code>DJANGORS_LIVERELOAD_PORT</code> is set).</li>
+<li><strong><code>dj run --fast</code></strong> auto-enables <code>fast-dev</code> / <code>djangors/dynamic_linking</code>, <code>wild</code> or <code>mold</code> if installed, and nightly <code>rustc-codegen-cranelift</code> inside an isolated <code>CARGO_TARGET_DIR=target/fast-dev</code> so your normal <code>cargo test</code> and <code>rust-analyzer</code> caches stay warm.</li>
+<li><strong><code>dj doctor</code></strong> inspects your local linker, Cranelift, <code>sccache</code>, and <code>Cargo.toml</code> settings and prints exact commands for any missing speedup.</li>
+</ul>
+<h3 id="3-type-erased-middleware-middlewarestack--workspace-app-crates-dj-new-app---crate"><a class="header" href="#3-type-erased-middleware-middlewarestack--workspace-app-crates-dj-new-app---crate">3. Type-Erased Middleware (<code>MiddlewareStack</code>) &amp; Workspace App Crates (<code>dj new-app --crate</code>)</a></h3>
+<ul>
+<li>Use <code>djangors_core::MiddlewareStack</code> to erase Tower layer types at every <code>.layer(...)</code> call instead of nesting deep generic <code>Future</code> types:</li>
+</ul>
+<pre class="playground"><code class="language-rust illustrative"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use djangors_core::{MiddlewareStack, Router};
+use djangors_core::middleware::{request_id_layer, security_headers_layer};
+
+let service = MiddlewareStack::new(Router::new(), true)
+    .layer(security_headers_layer())
+    .layer(request_id_layer());
+<span class="boring">}</span></code></pre>
+<ul>
+<li>Split large projects into independent Cargo workspace crates with <code>dj new-app billing --crate</code> (<code>apps/billing/</code>), so editing one app does not recompile models or views in unrelated apps.</li>
+<li>Inside <code>djangors-orm</code> and <code>#[derive(Model)]</code>, <code>QuerySet&lt;T&gt;</code> and <code>save</code>/<code>update</code>/<code>delete</code>/<code>restore</code> delegate to non-generic <code>QuerySetInner</code> and <code>djangors_orm::runtime</code> helpers compiled once in <code>djangors-orm</code>.</li>
+</ul>
 <blockquote>
 <p><strong>Tip:</strong> See <a href="deployment.html#keeping-binaries-and-target-small">Deployment</a> for production Docker multi-stage builds and <code>dj check --deploy</code>.</p>
 </blockquote>

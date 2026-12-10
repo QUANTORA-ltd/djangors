@@ -40,11 +40,13 @@ default = [
     "flags",
     "notifications",
     "webhooks",
+    "compression-br",
 ]
 postgres = [
     "djangors-db/postgres",
     "djangors-orm/postgres",
     "djangors-core/postgres",
+    "djangors-dylib?/postgres",
     "djangors-migrations?/postgres",
     "djangors-rest?/postgres",
     "djangors-admin?/postgres",
@@ -72,6 +74,7 @@ sqlite = [
     "djangors-db/sqlite",
     "djangors-orm/sqlite",
     "djangors-core/sqlite",
+    "djangors-dylib?/sqlite",
     "djangors-migrations?/sqlite",
     "djangors-rest?/sqlite",
     "djangors-admin?/sqlite",
@@ -95,75 +98,80 @@ sqlite = [
     "djangors-contrib-graphql?/sqlite",
     "djangors-contrib-grpc?/sqlite",
 ]
-mysql = ["djangors-db/mysql"]
-migrations = ["dep:djangors-migrations"]
-rest = ["dep:djangors-rest"]
-admin = ["dep:djangors-admin", "djangors-rest?/admin", "djangors-contrib-orgs?/admin", "djangors-contrib-oauth?/admin", "djangors-contrib-saml?/admin", "djangors-contrib-flags?/admin", "djangors-contrib-notifications?/admin", "djangors-contrib-webhooks?/admin"]
-auth = ["dep:djangors-auth"]
-passkeys = ["auth", "djangors-auth/passkeys"]
-password-strength = ["auth", "djangors-auth/password-strength"]
-ldap = ["auth", "djangors-auth/ldap"]
-forms = ["dep:djangors-forms"]
-captcha = ["forms", "djangors-forms/captcha", "djangors-core/captcha"]
-sessions = ["dep:djangors-sessions"]
-redis = ["djangors-sessions?/redis", "djangors-cache?/redis"]
-template = ["dep:djangors-template"]
-staticfiles = ["dep:djangors-staticfiles"]
-s3 = ["staticfiles", "djangors-staticfiles/s3"]
-images = ["staticfiles", "djangors-staticfiles/images"]
-cache = ["dep:djangors-cache", "djangors-core/cache"]
-mail = ["dep:djangors-mail"]
-i18n = ["dep:djangors-i18n"]
-tasks = ["dep:djangors-tasks"]
-pdf = ["dep:djangors-pdf"]
-payments = ["dep:djangors-contrib-payments"]
-tenancy = ["dep:djangors-contrib-tenancy"]
-history = ["dep:djangors-contrib-history"]
-orgs = ["dep:djangors-contrib-orgs"]
-ws = ["djangors-core/ws"]
-debug-panel = ["djangors-core/debug-panel"]
-otel = ["djangors-core/otel"]
-resilience = ["djangors-core/resilience"]
-secrets = ["djangors-core/secrets"]
-secrets-remote = ["djangors-core/secrets-remote"]
-oauth-client = ["dep:djangors-contrib-oauth", "auth", "sessions", "djangors-contrib-oauth/client"]
-oauth-provider = ["dep:djangors-contrib-oauth", "auth", "sessions", "djangors-contrib-oauth/provider"]
-saml = ["dep:djangors-contrib-saml", "auth", "sessions", "cache"]
-sites = ["dep:djangors-contrib-sites"]
-gis = ["dep:djangors-contrib-gis"]
-flags = ["dep:djangors-contrib-flags"]
-notifications = ["dep:djangors-contrib-notifications"]
-webhooks = ["dep:djangors-contrib-webhooks"]
-graphql = ["dep:djangors-contrib-graphql"]
-grpc = ["dep:djangors-contrib-grpc"]
+mysql = ["djangors-db/mysql", "djangors-dylib?/mysql"]
+migrations = ["dep:djangors-migrations", "djangors-dylib?/migrations"]
+rest = ["dep:djangors-rest", "djangors-dylib?/rest"]
+admin = ["dep:djangors-admin", "djangors-dylib?/admin", "djangors-rest?/admin", "djangors-contrib-orgs?/admin", "djangors-contrib-oauth?/admin", "djangors-contrib-saml?/admin", "djangors-contrib-flags?/admin", "djangors-contrib-notifications?/admin", "djangors-contrib-webhooks?/admin"]
+auth = ["dep:djangors-auth", "djangors-dylib?/auth"]
+passkeys = ["auth", "djangors-auth/passkeys", "djangors-dylib?/passkeys"]
+password-strength = ["auth", "djangors-auth/password-strength", "djangors-dylib?/password-strength"]
+ldap = ["auth", "djangors-auth/ldap", "djangors-dylib?/ldap"]
+forms = ["dep:djangors-forms", "djangors-dylib?/forms"]
+captcha = ["forms", "djangors-forms/captcha", "djangors-core/captcha", "djangors-dylib?/captcha"]
+sessions = ["dep:djangors-sessions", "djangors-dylib?/sessions"]
+redis = ["djangors-sessions?/redis", "djangors-cache?/redis", "djangors-dylib?/redis"]
+template = ["dep:djangors-template", "djangors-dylib?/template"]
+staticfiles = ["dep:djangors-staticfiles", "djangors-dylib?/staticfiles"]
+s3 = ["staticfiles", "djangors-staticfiles/s3", "djangors-dylib?/s3"]
+images = ["staticfiles", "djangors-staticfiles/images", "djangors-dylib?/images"]
+cache = ["dep:djangors-cache", "djangors-core/cache", "djangors-dylib?/cache"]
+mail = ["dep:djangors-mail", "djangors-dylib?/mail"]
+i18n = ["dep:djangors-i18n", "djangors-dylib?/i18n"]
+tasks = ["dep:djangors-tasks", "djangors-dylib?/tasks"]
+pdf = ["dep:djangors-pdf", "djangors-dylib?/pdf"]
+payments = ["dep:djangors-contrib-payments", "djangors-dylib?/payments"]
+tenancy = ["dep:djangors-contrib-tenancy", "djangors-dylib?/tenancy"]
+history = ["dep:djangors-contrib-history", "djangors-dylib?/history"]
+orgs = ["dep:djangors-contrib-orgs", "djangors-dylib?/orgs"]
+ws = ["djangors-core/ws", "djangors-dylib?/ws"]
+compression-br = ["djangors-core/compression-br", "djangors-dylib?/compression-br"]
+debug-panel = ["djangors-core/debug-panel", "djangors-dylib?/debug-panel"]
+otel = ["djangors-core/otel", "djangors-dylib?/otel"]
+resilience = ["djangors-core/resilience", "djangors-dylib?/resilience"]
+secrets = ["djangors-core/secrets", "djangors-dylib?/secrets"]
+secrets-remote = ["djangors-core/secrets-remote", "djangors-dylib?/secrets-remote"]
+oauth-client = ["dep:djangors-contrib-oauth", "auth", "sessions", "djangors-contrib-oauth/client", "djangors-dylib?/oauth-client"]
+oauth-provider = ["dep:djangors-contrib-oauth", "auth", "sessions", "djangors-contrib-oauth/provider", "djangors-dylib?/oauth-provider"]
+saml = ["dep:djangors-contrib-saml", "auth", "sessions", "cache", "djangors-dylib?/saml"]
+sites = ["dep:djangors-contrib-sites", "djangors-dylib?/sites"]
+gis = ["dep:djangors-contrib-gis", "djangors-dylib?/gis"]
+flags = ["dep:djangors-contrib-flags", "djangors-dylib?/flags"]
+notifications = ["dep:djangors-contrib-notifications", "djangors-dylib?/notifications"]
+webhooks = ["dep:djangors-contrib-webhooks", "djangors-dylib?/webhooks"]
+graphql = ["dep:djangors-contrib-graphql", "djangors-dylib?/graphql"]
+grpc = ["dep:djangors-contrib-grpc", "djangors-dylib?/grpc"]
+dynamic_linking = ["dep:djangors-dylib"]
+web = ["sqlite", "migrations", "auth", "forms", "sessions", "template", "staticfiles"]
+api = ["postgres", "migrations", "rest", "auth"]
 
 [dependencies]
-djangors-core = { path = "../djangors-core", version = "1.1.1", default-features = false }
-djangors-orm = { path = "../djangors-orm", version = "1.1.1", default-features = false }
-djangors-db = { path = "../djangors-db", version = "1.1.1", default-features = false }
-djangors-migrations = { path = "../djangors-migrations", version = "1.1.1", default-features = false, optional = true }
-djangors-rest = { path = "../djangors-rest", version = "1.1.1", default-features = false, optional = true }
-djangors-admin = { path = "../djangors-admin", version = "1.1.1", default-features = false, optional = true }
-djangors-auth = { path = "../djangors-auth", version = "1.1.1", default-features = false, optional = true }
-djangors-forms = { path = "../djangors-forms", version = "1.1.1", optional = true }
-djangors-sessions = { path = "../djangors-sessions", version = "1.1.1", default-features = false, optional = true }
-djangors-template = { path = "../djangors-template", version = "1.1.1", default-features = false, optional = true }
-djangors-staticfiles = { path = "../djangors-staticfiles", version = "1.1.1", default-features = false, optional = true }
-djangors-cache = { path = "../djangors-cache", version = "1.1.1", default-features = false, optional = true }
-djangors-mail = { path = "../djangors-mail", version = "1.1.1", optional = true }
-djangors-i18n = { path = "../djangors-i18n", version = "1.1.1", default-features = false, optional = true }
-djangors-tasks = { path = "../djangors-tasks", version = "1.1.1", default-features = false, optional = true }
-djangors-pdf = { path = "../djangors-pdf", version = "1.1.1", optional = true }
-djangors-contrib-payments = { path = "../djangors-contrib-payments", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-tenancy = { path = "../djangors-contrib-tenancy", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-history = { path = "../djangors-contrib-history", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-oauth = { path = "../djangors-contrib-oauth", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-orgs = { path = "../djangors-contrib-orgs", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-saml = { path = "../djangors-contrib-saml", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-sites = { path = "../djangors-contrib-sites", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-gis = { path = "../djangors-contrib-gis", version = "1.1.1", optional = true }
-djangors-contrib-flags = { path = "../djangors-contrib-flags", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-notifications = { path = "../djangors-contrib-notifications", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-webhooks = { path = "../djangors-contrib-webhooks", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-graphql = { path = "../djangors-contrib-graphql", version = "1.1.1", default-features = false, optional = true }
-djangors-contrib-grpc = { path = "../djangors-contrib-grpc", version = "1.1.1", default-features = false, optional = true }
+djangors-core = { path = "../djangors-core", version = "1.2.0", default-features = false }
+djangors-orm = { path = "../djangors-orm", version = "1.2.0", default-features = false }
+djangors-db = { path = "../djangors-db", version = "1.2.0", default-features = false }
+djangors-migrations = { path = "../djangors-migrations", version = "1.2.0", default-features = false, optional = true }
+djangors-rest = { path = "../djangors-rest", version = "1.2.0", default-features = false, optional = true }
+djangors-admin = { path = "../djangors-admin", version = "1.2.0", default-features = false, optional = true }
+djangors-auth = { path = "../djangors-auth", version = "1.2.0", default-features = false, optional = true }
+djangors-forms = { path = "../djangors-forms", version = "1.2.0", optional = true }
+djangors-sessions = { path = "../djangors-sessions", version = "1.2.0", default-features = false, optional = true }
+djangors-template = { path = "../djangors-template", version = "1.2.0", default-features = false, optional = true }
+djangors-staticfiles = { path = "../djangors-staticfiles", version = "1.2.0", default-features = false, optional = true }
+djangors-cache = { path = "../djangors-cache", version = "1.2.0", default-features = false, optional = true }
+djangors-mail = { path = "../djangors-mail", version = "1.2.0", optional = true }
+djangors-i18n = { path = "../djangors-i18n", version = "1.2.0", default-features = false, optional = true }
+djangors-tasks = { path = "../djangors-tasks", version = "1.2.0", default-features = false, optional = true }
+djangors-pdf = { path = "../djangors-pdf", version = "1.2.0", optional = true }
+djangors-contrib-payments = { path = "../djangors-contrib-payments", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-tenancy = { path = "../djangors-contrib-tenancy", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-history = { path = "../djangors-contrib-history", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-oauth = { path = "../djangors-contrib-oauth", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-orgs = { path = "../djangors-contrib-orgs", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-saml = { path = "../djangors-contrib-saml", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-sites = { path = "../djangors-contrib-sites", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-gis = { path = "../djangors-contrib-gis", version = "1.2.0", optional = true }
+djangors-contrib-flags = { path = "../djangors-contrib-flags", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-notifications = { path = "../djangors-contrib-notifications", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-webhooks = { path = "../djangors-contrib-webhooks", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-graphql = { path = "../djangors-contrib-graphql", version = "1.2.0", default-features = false, optional = true }
+djangors-contrib-grpc = { path = "../djangors-contrib-grpc", version = "1.2.0", default-features = false, optional = true }
+djangors-dylib = { path = "../djangors-dylib", version = "1.2.0", default-features = false, optional = true }

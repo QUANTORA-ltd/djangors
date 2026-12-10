@@ -11,6 +11,7 @@ fn builtin_command_names() -> std::collections::HashSet<&'static str> {
         "new",
         "new-app",
         "run",
+        "doctor",
         "check",
         "dbshell",
         "runworker",
@@ -87,15 +88,21 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::NewApp { name } => {
-            if let Err(e) = commands::new_app(&name) {
+        Commands::NewApp { name, as_crate } => {
+            if let Err(e) = commands::new_app_with_options(&name, as_crate) {
                 eprintln!("[dj new-app] error: {e}");
                 std::process::exit(1);
             }
         }
-        Commands::Run { port } => {
-            if let Err(e) = commands::run(port) {
+        Commands::Run { port, fast } => {
+            if let Err(e) = commands::run_with_options(port, fast) {
                 eprintln!("[dj run] error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Doctor => {
+            if let Err(e) = commands::doctor() {
+                eprintln!("[dj doctor] error: {e}");
                 std::process::exit(1);
             }
         }
