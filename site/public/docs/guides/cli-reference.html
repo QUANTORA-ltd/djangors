@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-bbe89dd6.js";
+            window.path_to_searchindex_js = "../searchindex-f1197907.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -260,7 +260,7 @@ binary with <code>DJANGORS_RUN_COMMAND=&lt;my-command&gt;</code>, matching funct
 <h2 id="fast-testing-linear-migrations--ci-scaffolding"><a class="header" href="#fast-testing-linear-migrations--ci-scaffolding">Fast Testing, Linear Migrations &amp; CI Scaffolding</a></h2>
 <ul>
 <li><strong><code>dj test [--workers &lt;N&gt;] [--sqlite | --postgres] [--fast] [--no-nextest] [--junit &lt;path&gt;] [ARGS...]</code></strong>: Auto-detects <code>cargo-nextest</code> (falling back to <code>cargo test</code>) and Linux container cgroup CPU limits so CI containers do not over-spawn workers. <code>--fast</code> enables <code>target/fast-dev</code>, <code>wild</code>/<code>mold</code>, Cranelift, and <code>fast-dev</code> dynamic linking.</li>
-<li><strong><code>dj check-types [-p &lt;crate&gt;] [--watch] [--all-targets] [--fast]</code></strong>: Runs crate-scoped <code>cargo check --message-format=short</code>; with <code>--watch</code>, checks only the workspace crate owning the edited <code>.rs</code> file.</li>
+<li><strong><code>dj check-types [-p &lt;crate&gt;] [--watch] [--all-targets] [--fast] [--clippy] [--changed] [--parallel-frontend]</code></strong>: Runs crate-scoped <code>cargo check --message-format=short</code> (or <code>cargo clippy --no-deps -- -D warnings</code> with <code>--clippy</code>). <code>--changed</code> scopes to crates modified in <code>git status</code>, <code>--watch</code> checks only the owning crate on each save, and <code>--parallel-frontend</code> uses <code>+nightly</code> with <code>-Z threads=0</code>.</li>
 <li><strong><code>dj db snapshot save|restore|list|drop|prune</code></strong>: Instant local PostgreSQL database checkpoints via <code>CREATE DATABASE ... TEMPLATE</code> (<code>STRATEGY = FILE_COPY</code>) and <code>DROP DATABASE ... WITH (FORCE)</code>.</li>
 <li><strong><code>dj makemigrations --check-linear</code></strong>: Fails with diagnostics if <code>migrations/</code> has duplicate numeric prefixes, missing <code>-- dependencies:</code>, or more than one terminal head.</li>
 <li><strong><code>dj new &lt;name&gt; [--starter minimal|api|htmx|inertia|saas] [--ci circleci|github]</code></strong>: Scaffolds <code>.config/nextest.toml</code> for every project and optional <code>.circleci/config.yml</code> or <code>.github/workflows/ci.yml</code> workflows.</li>

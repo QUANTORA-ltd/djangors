@@ -306,4 +306,11 @@ let service = MiddlewareStack::new(Router::new(), true)
 - **`#[djangors(test_only)]`** on `#[derive(Factory)]` gates the generated `<Model>Factory` builder behind `#[cfg(test)]` so normal `cargo check` skips factory codegen.
 - **`dj check-types --watch [--fast]`**: Watches `.rs` changes and runs `cargo check --message-format=short -p <owning-crate>` for sub-second crate-scoped typechecks.
 
+### 5. Fast `cargo clippy --all-targets` & Parallel CI Linting
+
+- **Always pass `--no-deps`**: Use `cargo cl` (`clippy --no-deps --lib --bins -- -D warnings`) in your inner loop and `cargo cl-all` (`--no-deps --all-targets`) for full workspace lints without re-linting dependencies.
+- **Targeted Clippy**: Run `dj check-types --clippy --changed` (lints only workspace crates modified in `git status`), `dj check-types --clippy --watch`, or add `--parallel-frontend` (`+nightly` with `RUSTFLAGS="-Z threads=0"` in `target/fast-check-nightly`).
+- **Keep `rust-analyzer` out of `target/`**: Set `rust-analyzer.cargo.targetDir = "target/ra"` in your editor so background IDE checks never lock `target/` or thrash Clippy's incremental cache.
+- **Consolidate integration test binaries & unify app features**: Group multiple `tests/*.rs` files into a single `tests/integration/main.rs` binary (fewer `clippy-driver` invocations), use `cargo-hakari` (`workspace-hack`) in multi-crate app workspaces, and run `lint` (`cargo fmt` + `cargo clippy --no-deps --all-targets`) in a parallel CI job.
+
 > **Tip:** See [Deployment](deployment.md#keeping-binaries-and-target-small) for production Docker multi-stage builds and `dj check --deploy`.

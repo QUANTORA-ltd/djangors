@@ -517,6 +517,9 @@ fn test_parse_check_types_and_db_snapshot() {
         "--watch",
         "--all-targets",
         "--fast",
+        "--clippy",
+        "--changed",
+        "--parallel-frontend",
     ])
     .unwrap();
     match cli_ct.command {
@@ -525,11 +528,17 @@ fn test_parse_check_types_and_db_snapshot() {
             watch,
             all_targets,
             fast,
+            clippy,
+            changed,
+            parallel_frontend,
         } => {
             assert_eq!(package, vec!["djangors-orm"]);
             assert!(watch);
             assert!(all_targets);
             assert!(fast);
+            assert!(clippy);
+            assert!(changed);
+            assert!(parallel_frontend);
         }
         _ => panic!("Expected Commands::CheckTypes"),
     }

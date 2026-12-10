@@ -1,6 +1,35 @@
 version: 2.1
 
 jobs:
+  lint:
+    docker:
+      - image: cimg/rust:1.96.0
+        environment:
+          CARGO_INCREMENTAL: "0"
+    steps:
+      - checkout
+      - run:
+          name: Install rustfmt / clippy components
+          command: rustup component add rustfmt clippy
+      - restore_cache:
+          keys:
+            - v2-cargo-lint-{{ checksum "Cargo.lock" }}
+            - v2-cargo-lint-
+      - run:
+          name: Check formatting
+          command: cargo fmt --all -- --check
+      - run:
+          name: Clippy (no-deps, deny warnings)
+          command: cargo clippy --workspace --no-deps --all-targets -- -D warnings
+      - run:
+          name: Trim target/ before saving cache
+          command: rm -rf target/doc target/tests/trybuild target/cli-test-cache target/release target/tmp
+      - save_cache:
+          key: v2-cargo-lint-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - target
+
   test:
     docker:
       - image: cimg/rust:1.96.0
@@ -14,9 +43,6 @@ jobs:
           POSTGRES_DB: postgres
     steps:
       - checkout
-      - run:
-          name: Install rustfmt / clippy components
-          command: rustup component add rustfmt clippy
       - restore_cache:
           keys:
             - v2-cargo-registry-{{ checksum "Cargo.lock" }}
@@ -37,12 +63,6 @@ jobs:
             done
             PGPASSWORD=postgres psql -h localhost -U postgres -c 'CREATE DATABASE djangors_test;'
             PGPASSWORD=postgres psql -h localhost -U postgres -c 'CREATE DATABASE djangors_bench;'
-      - run:
-          name: Check formatting
-          command: cargo fmt --all -- --check
-      - run:
-          name: Clippy (deny warnings)
-          command: cargo clippy --workspace --all-targets -- -D warnings
       - run:
           name: Test (nextest + doctests)
           command: |
@@ -172,6 +192,7 @@ workflows:
   version: 2
   build-and-test:
     jobs:
+      - lint
       - test
       - test-sqlite
       - audit

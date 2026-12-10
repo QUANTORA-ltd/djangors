@@ -382,6 +382,15 @@ pub enum Commands {
         /// Use `target/fast-dev` and `sccache` when available.
         #[arg(long)]
         fast: bool,
+        /// Run `cargo clippy --no-deps -- -D warnings` instead of `cargo check`.
+        #[arg(long)]
+        clippy: bool,
+        /// Automatically scope `-p <crate>` to workspace crates with modified files (`git status`).
+        #[arg(long)]
+        changed: bool,
+        /// Use `+nightly` with `RUSTFLAGS="-Z threads=0"` in an isolated `target/fast-check-nightly`.
+        #[arg(long)]
+        parallel_frontend: bool,
     },
     /// Database utilities including instant PostgreSQL template snapshots.
     #[command(name = "db")]
