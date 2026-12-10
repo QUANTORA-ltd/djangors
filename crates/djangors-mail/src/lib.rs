@@ -330,6 +330,50 @@ impl InMemoryBackend {
             .expect("in-memory mail mutex poisoned")
             .clone()
     }
+
+    /// Clears all recorded messages.
+    pub fn clear(&self) {
+        self.messages
+            .lock()
+            .expect("in-memory mail mutex poisoned")
+            .clear();
+    }
+
+    /// Returns the number of sent messages recorded so far.
+    pub fn count(&self) -> usize {
+        self.messages
+            .lock()
+            .expect("in-memory mail mutex poisoned")
+            .len()
+    }
+
+    /// Returns the most recently sent message, if any.
+    pub fn last_message(&self) -> Option<Message> {
+        self.messages
+            .lock()
+            .expect("in-memory mail mutex poisoned")
+            .last()
+            .cloned()
+    }
+
+    /// Asserts that exactly `expected` messages were sent.
+    pub fn assert_sent_count(&self, expected: usize) {
+        let actual = self.count();
+        assert_eq!(
+            actual, expected,
+            "expected {expected} sent email(s), got {actual}"
+        );
+    }
+
+    /// Asserts that at least one message was sent to `recipient` and returns the first match.
+    pub fn assert_sent_to(&self, recipient: &str) -> Message {
+        self.sent_messages()
+            .into_iter()
+            .find(|m| m.to.iter().any(|addr| addr == recipient))
+            .unwrap_or_else(|| {
+                panic!("expected an email sent to {recipient:?}, none found in outbox")
+            })
+    }
 }
 #[async_trait]
 impl MailBackend for InMemoryBackend {

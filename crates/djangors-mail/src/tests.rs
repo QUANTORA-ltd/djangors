@@ -54,3 +54,27 @@ fn message_builder_adds_copy_and_reply_to_headers() {
     assert_eq!(message.bcc, ["bcc@example.com"]);
     assert!(text.contains("Reply-To: reply@example.com"));
 }
+
+#[tokio::test]
+async fn in_memory_backend_assertion_helpers() {
+    let backend = InMemoryBackend::default();
+    backend.assert_sent_count(0);
+    assert!(backend.last_message().is_none());
+
+    let msg = Message::new(
+        ["alice@example.com"],
+        "noreply@example.com",
+        "Welcome",
+        "Hello Alice",
+    );
+    backend.send(&msg).await.unwrap();
+    backend.assert_sent_count(1);
+    assert_eq!(backend.last_message().unwrap().subject, "Welcome");
+    assert_eq!(
+        backend.assert_sent_to("alice@example.com").body,
+        "Hello Alice"
+    );
+
+    backend.clear();
+    backend.assert_sent_count(0);
+}

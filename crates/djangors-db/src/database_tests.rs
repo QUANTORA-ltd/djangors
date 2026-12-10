@@ -501,3 +501,110 @@ async fn mysql_dialect_helpers_and_multi_database_router() {
     assert!(multi.allow_migrate("default", "books"));
     assert!(!multi.allow_migrate("replica", "books"));
 }
+
+#[tokio::test]
+async fn test_tx_mode_rolls_back_writes_while_preserving_schema() {
+    let config = DatabaseConfig::new("sqlite::memory:")
+        .max_connections(1)
+        .min_connections(1);
+    let base = Database::connect(&config).await.unwrap();
+    base.conn()
+        .execute(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let tx_db = base.begin_test_transaction().await.unwrap();
+    assert!(tx_db.is_test_transaction());
+    assert!(!base.is_test_transaction());
+
+    tx_db
+        .conn()
+        .execute("INSERT INTO items (id, name) VALUES (1, 'alpha')", &[])
+        .await
+        .unwrap();
+    let rows = tx_db
+        .conn()
+        .fetch_all("SELECT name FROM items", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    tx_db.rollback_test_transaction().await.unwrap();
+    // Idempotent second rollback
+    tx_db.rollback_test_transaction().await.unwrap();
+    drop(tx_db);
+
+    let after = base
+        .conn()
+        .fetch_all("SELECT name FROM items", &[])
+        .await
+        .unwrap();
+    assert!(
+        after.is_empty(),
+        "outer test transaction rollback must discard all inserted rows"
+    );
+}
+
+#[tokio::test]
+async fn test_tx_mode_nested_transaction_conn_uses_savepoints() {
+    let config = DatabaseConfig::new("sqlite::memory:")
+        .max_connections(1)
+        .min_connections(1);
+    let base = Database::connect(&config).await.unwrap();
+    base.conn()
+        .execute(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let tx_db = base.begin_test_transaction().await.unwrap();
+
+    // Inner committed transaction_conn releases savepoint; row stays visible inside test tx.
+    tx_db
+        .transaction_conn(|conn| {
+            Box::pin(async move {
+                conn.execute("INSERT INTO items (id, name) VALUES (1, 'kept')", &[])
+                    .await
+                    .map_err(DbError::QueryFailed)?;
+                Ok::<(), DbError>(())
+            })
+        })
+        .await
+        .unwrap();
+
+    // Inner failed transaction_conn rolls back only its savepoint.
+    let err: Result<(), DbError> = tx_db
+        .transaction_conn(|conn| {
+            Box::pin(async move {
+                conn.execute("INSERT INTO items (id, name) VALUES (2, 'reverted')", &[])
+                    .await
+                    .map_err(DbError::QueryFailed)?;
+                Err::<(), DbError>(DbError::TransactionFailed("boom".into()))
+            })
+        })
+        .await;
+    assert!(err.is_err());
+
+    let rows = tx_db
+        .conn()
+        .fetch_all("SELECT id, name FROM items ORDER BY id", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_string(1).unwrap().as_deref(), Some("kept"));
+
+    tx_db.rollback_test_transaction().await.unwrap();
+    drop(tx_db);
+
+    let after = base
+        .conn()
+        .fetch_all("SELECT id FROM items", &[])
+        .await
+        .unwrap();
+    assert!(after.is_empty());
+}

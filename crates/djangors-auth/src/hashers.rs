@@ -12,7 +12,8 @@ use argon2::{Argon2, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use rand_core::RngCore;
-use sha2::{Sha256, Sha512};
+use sha2::{Digest as _, Sha256, Sha512};
+use std::sync::LazyLock;
 use subtle::ConstantTimeEq;
 
 use crate::AuthError;
@@ -35,6 +36,48 @@ pub trait PasswordHasher: Send + Sync {
 /// Argon2id password hasher (default preferred algorithm, PHC `$argon2id$...` format).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Argon2Hasher;
+
+impl Argon2Hasher {
+    /// Returns a low-cost Argon2id hasher (1 MiB memory, 1 iteration) for fast tests.
+    ///
+    /// Produces valid `$argon2id$` hashes that verify with [`Argon2Hasher`]
+    /// and [`PasswordHasherRegistry::default()`]. **Never use in production.**
+    pub fn low_cost_for_tests() -> LowCostArgon2Hasher {
+        LowCostArgon2Hasher
+    }
+}
+
+/// Low-cost Argon2id password hasher (1 MiB memory, 1 iteration) for fast tests.
+///
+/// Produces valid `$argon2id$` hashes that verify with [`Argon2Hasher`].
+/// **Never use in production.**
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LowCostArgon2Hasher;
+
+impl PasswordHasher for LowCostArgon2Hasher {
+    fn algorithm(&self) -> &'static str {
+        "argon2"
+    }
+
+    fn encode(&self, password: &str) -> Result<String, AuthError> {
+        let salt = SaltString::generate(&mut OsRng);
+        let params =
+            argon2::Params::new(1024, 1, 1, None).map_err(|e| AuthError::Hashing(e.to_string()))?;
+        let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let hash = argon2
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(|e| AuthError::Hashing(e.to_string()))?;
+        Ok(hash.to_string())
+    }
+
+    fn verify(&self, password: &str, encoded: &str) -> Result<bool, AuthError> {
+        Argon2Hasher.verify(password, encoded)
+    }
+
+    fn can_verify(&self, encoded: &str) -> bool {
+        Argon2Hasher.can_verify(encoded)
+    }
+}
 
 impl PasswordHasher for Argon2Hasher {
     fn algorithm(&self) -> &'static str {
@@ -61,6 +104,69 @@ impl PasswordHasher for Argon2Hasher {
             || encoded.starts_with("$argon2i$")
             || encoded.starts_with("$argon2d$")
     }
+}
+
+/// Fast unsalted/salted SHA-256 password hasher strictly for unit/integration tests.
+///
+/// Format: `fast_test$<salt>$<sha256-hex>`. Eliminates password-hashing CPU overhead
+/// in large test suites. **Never use in production.**
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FastTestHasher;
+
+impl FastTestHasher {
+    fn digest_hex(salt: &str, password: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(salt.as_bytes());
+        hasher.update(b"$");
+        hasher.update(password.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+impl PasswordHasher for FastTestHasher {
+    fn algorithm(&self) -> &'static str {
+        "fast_test"
+    }
+
+    fn encode(&self, password: &str) -> Result<String, AuthError> {
+        let salt = generate_django_salt(16);
+        let hex = Self::digest_hex(&salt, password);
+        Ok(format!("fast_test${salt}${hex}"))
+    }
+
+    fn verify(&self, password: &str, encoded: &str) -> Result<bool, AuthError> {
+        let parts: Vec<&str> = encoded.split('$').collect();
+        if parts.len() != 3 || parts[0] != "fast_test" {
+            return Err(AuthError::Hashing(
+                "invalid fast_test hash format".to_string(),
+            ));
+        }
+        let expected = Self::digest_hex(parts[1], password);
+        Ok(expected.as_bytes().ct_eq(parts[2].as_bytes()).into())
+    }
+
+    fn can_verify(&self, encoded: &str) -> bool {
+        encoded.starts_with("fast_test$")
+    }
+}
+
+/// Shared plaintext password used by [`test_password_hash`].
+pub const TEST_PASSWORD: &str = "testpassword123";
+
+static TEST_PASSWORD_HASH_CACHE: LazyLock<String> = LazyLock::new(|| {
+    Argon2Hasher::low_cost_for_tests()
+        .encode(TEST_PASSWORD)
+        .expect("low-cost Argon2 test hash should succeed")
+});
+
+/// Returns a process-cached low-cost `$argon2id$` hash for [`TEST_PASSWORD`],
+/// computed once per test process so test fixtures avoid repeated hashing cost.
+pub fn test_password_hash() -> &'static str {
+    TEST_PASSWORD_HASH_CACHE.as_str()
 }
 
 /// Pure-Rust PBKDF2-HMAC-SHA256 password hasher supporting the exact Django storage format:
@@ -399,5 +505,21 @@ mod tests {
         let (bad_ok, bad_upgrade) = registry.verify_and_upgrade("wrong", &legacy_hash).unwrap();
         assert!(!bad_ok);
         assert!(bad_upgrade.is_none());
+    }
+
+    #[test]
+    fn fast_test_hasher_and_cached_test_password_hash() {
+        let fast = FastTestHasher;
+        let encoded = fast.encode("hunter2").unwrap();
+        assert!(encoded.starts_with("fast_test$"));
+        assert!(fast.can_verify(&encoded));
+        assert!(fast.verify("hunter2", &encoded).unwrap());
+        assert!(!fast.verify("wrong", &encoded).unwrap());
+
+        let cached = test_password_hash();
+        assert!(cached.starts_with("$argon2id$"));
+        let registry = PasswordHasherRegistry::default();
+        assert!(registry.verify(TEST_PASSWORD, cached).unwrap());
+        assert!(!registry.verify("wrong", cached).unwrap());
     }
 }

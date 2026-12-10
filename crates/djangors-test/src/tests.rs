@@ -572,7 +572,7 @@ async fn request_factory_builds_standalone_requests() {
     assert_eq!(req.body_bytes().await, b"name=widget");
 }
 
-#[test]
+#[core::prelude::v1::test]
 fn settings_override_sets_and_restores_env_vars() {
     let key = "DJANGORS_TEST_OVERRIDE_VAR_WORKSTREAM_D";
     std::env::remove_var(key);

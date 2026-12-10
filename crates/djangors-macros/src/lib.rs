@@ -15,6 +15,7 @@ mod management_command;
 mod model;
 mod settings;
 mod task;
+mod test_macro;
 
 /// Derive macro for model factories (`#[derive(Factory)]`).
 ///
@@ -168,6 +169,22 @@ pub fn endpoint(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn router(attr: TokenStream, item: TokenStream) -> TokenStream {
     endpoint::expand_router(attr.into(), item.into())
+        .unwrap_or_else(|err| err.to_compile_error())
+        .into()
+}
+
+/// Attribute macro for zero-boilerplate async database tests (`#[djangors_test::test]`).
+///
+/// Supports:
+/// - `#[djangors_test::test]` on a zero-argument `async fn` (runs under `tokio::test`)
+/// - `#[djangors_test::test]` on `async fn my_test(db: TestTransaction)` (provisions an
+///   isolated database and wraps the test in an O(1) rollback transaction)
+/// - `#[djangors_test::test(schema = setup_fn)]` on `async fn my_test(db: TestTransaction)`
+///   (initializes `setup_fn(&Database)` **once** per worker process and gives every test
+///   its own O(1)-rollback [`TestTransaction`](djangors_test::TestTransaction))
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    test_macro::expand_test(attr.into(), item.into())
         .unwrap_or_else(|err| err.to_compile_error())
         .into()
 }

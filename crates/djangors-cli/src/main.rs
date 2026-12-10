@@ -82,8 +82,8 @@ async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::New { name, starter } => {
-            if let Err(e) = commands::new_with_starter(&name, starter) {
+        Commands::New { name, starter, ci } => {
+            if let Err(e) = commands::new_with_options(&name, starter, ci) {
                 eprintln!("[dj new] error: {e}");
                 std::process::exit(1);
             }
@@ -136,8 +136,11 @@ async fn main() {
         } => {
             commands::migrate(rollback, plan, fake).await;
         }
-        Commands::Makemigrations { check } => {
-            if let Err(e) = commands::makemigrations(check) {
+        Commands::Makemigrations {
+            check,
+            check_linear,
+        } => {
+            if let Err(e) = commands::makemigrations_with_options(check, check_linear) {
                 eprintln!("[dj makemigrations] error: {e}");
                 std::process::exit(1);
             }
@@ -170,8 +173,25 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Test => {
-            if let Err(e) = commands::test() {
+        Commands::Test {
+            workers,
+            sqlite,
+            postgres,
+            fast,
+            no_nextest,
+            junit,
+            args,
+        } => {
+            let opts = commands::TestRunOptions {
+                workers,
+                sqlite,
+                postgres,
+                fast,
+                no_nextest,
+                junit,
+                args,
+            };
+            if let Err(e) = commands::test_with_options(&opts) {
                 eprintln!("[dj test] error: {e}");
                 std::process::exit(1);
             }

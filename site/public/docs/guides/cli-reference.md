@@ -64,3 +64,11 @@ cargo install djangors-cli
 Any unrecognized subcommand `dj <my-command> [args...]` is automatically routed to your project's
 binary with `DJANGORS_RUN_COMMAND=<my-command>`, matching functions annotated with
 `#[management_command]`.
+
+---
+
+## Fast Testing, Linear Migrations & CI Scaffolding
+
+- **`dj test [--workers <N>] [--sqlite | --postgres] [--fast] [--no-nextest] [--junit <path>] [ARGS...]`**: Auto-detects `cargo-nextest` (falling back to `cargo test`) and Linux container cgroup CPU limits so CI containers do not over-spawn workers. `--fast` enables `target/fast-dev`, `wild`/`mold`, Cranelift, and `fast-dev` dynamic linking.
+- **`dj makemigrations --check-linear`**: Fails with diagnostics if `migrations/` has duplicate numeric prefixes, missing `-- dependencies:`, or more than one terminal head.
+- **`dj new <name> [--starter minimal|api|htmx|inertia|saas] [--ci circleci|github]`**: Scaffolds `.config/nextest.toml` for every project and optional `.circleci/config.yml` or `.github/workflows/ci.yml` workflows.

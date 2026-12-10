@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-7002954a.js";
+            window.path_to_searchindex_js = "../searchindex-ab02524b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -988,6 +988,23 @@ stable envelope:</p>
 there is nothing to report. Build one directly with
 <code>DjangorsError::api(status, code, message)</code> and attach a payload with
 <code>.with_details(json)</code>, or convert at a <code>?</code> site with the <code>ApiResultExt</code> helpers.</p>
+<hr>
+<h2 id="built-in-interactive-api-docs-docs"><a class="header" href="#built-in-interactive-api-docs-docs">Built-In Interactive API Docs (<code>/docs</code>)</a></h2>
+<p>Mount your OpenAPI 3.1 JSON spec and a zero-config interactive playground (<code>DocsUi::Scalar</code> by default, or <code>DocsUi::SwaggerUi</code> / <code>DocsUi::Redoc</code>) directly on your <code>Router</code>:</p>
+<pre class="playground"><code class="language-rust illustrative"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use djangors_core::Router;
+use djangors_rest::{DocsUi, OpenApiBuilder};
+
+let mut builder = OpenApiBuilder::new("My API", "1.0.0");
+builder.register_endpoints(&amp;djangors_core::endpoint::collect_endpoints());
+
+// Serves GET /api/openapi.json and GET /docs (Scalar UI by default)
+let router = builder.mount_on(Router::new(), "/docs", "/api/openapi.json");
+
+// Or choose Swagger UI / ReDoc explicitly:
+// let router = builder.mount_with_ui(Router::new(), "/docs", "/api/openapi.json", DocsUi::SwaggerUi);
+<span class="boring">}</span></code></pre>
 
                     </main>
 

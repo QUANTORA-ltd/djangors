@@ -57,6 +57,131 @@ pub struct MigrationPlanStep {
     pub action: String,
 }
 
+/// Summary of migration history linearity under a migrations directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationLinearityReport {
+    /// Total number of numbered `NNNN_*.sql` migration files discovered.
+    pub total_migrations: usize,
+    /// Terminal migration head(s). A linear history has at most one head.
+    pub heads: Vec<String>,
+    /// Numeric 4-digit prefixes shared by two or more migration files.
+    pub duplicate_prefixes: Vec<(String, Vec<String>)>,
+    /// `(migration_name, missing_dependency)` pairs referencing unknown migrations.
+    pub missing_dependencies: Vec<(String, String)>,
+}
+
+impl MigrationLinearityReport {
+    /// Returns `true` when the migration graph has no duplicate prefixes,
+    /// no missing dependencies, and at most one terminal head.
+    pub fn is_linear(&self) -> bool {
+        self.duplicate_prefixes.is_empty()
+            && self.missing_dependencies.is_empty()
+            && self.heads.len() <= 1
+    }
+
+    /// Formats human-readable diagnostics for every non-linear condition found.
+    pub fn format_issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        for (prefix, files) in &self.duplicate_prefixes {
+            issues.push(format!(
+                "duplicate migration prefix '{prefix}': {}",
+                files.join(", ")
+            ));
+        }
+        for (mig, dep) in &self.missing_dependencies {
+            issues.push(format!(
+                "migration '{mig}' declares missing dependency '{dep}'"
+            ));
+        }
+        if self.heads.len() > 1 {
+            issues.push(format!(
+                "expected at most 1 migration head, found {}: {}",
+                self.heads.len(),
+                self.heads.join(", ")
+            ));
+        }
+        issues
+    }
+}
+
+/// Inspects `dir` for numbered `NNNN_*.sql` migrations and checks that they form a
+/// single linear history (no duplicate numeric prefixes, no missing `-- dependencies:`,
+/// and at most one terminal head).
+pub fn check_linear_migrations(dir: &Path) -> Result<MigrationLinearityReport, MigrationError> {
+    let files = migration_files(dir)?;
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    let mut by_prefix: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for path in files {
+        let name = path.file_stem().unwrap().to_string_lossy().to_string();
+        let prefix = name.chars().take(4).collect::<String>();
+        by_prefix.entry(prefix).or_default().push(name.clone());
+        let content = std::fs::read_to_string(&path)?;
+        by_name.insert(name, content);
+    }
+
+    let total_migrations = by_name.len();
+    let mut duplicate_prefixes = Vec::new();
+    for (prefix, mut names) in by_prefix {
+        names.sort();
+        if names.len() > 1 {
+            duplicate_prefixes.push((prefix, names));
+        }
+    }
+
+    let mut missing_dependencies = Vec::new();
+    let mut depended_on: HashSet<String> = HashSet::new();
+    let mut has_explicit_deps = false;
+
+    for (name, content) in &by_name {
+        let deps = parse_dependencies(content);
+        if !deps.is_empty() {
+            has_explicit_deps = true;
+        }
+        for dep in deps {
+            if dep == *name {
+                continue;
+            }
+            if by_name.contains_key(&dep) {
+                depended_on.insert(dep);
+            } else {
+                missing_dependencies.push((name.clone(), dep));
+            }
+        }
+    }
+
+    let heads = if total_migrations == 0 {
+        Vec::new()
+    } else if has_explicit_deps {
+        by_name
+            .keys()
+            .filter(|name| !depended_on.contains(*name))
+            .cloned()
+            .collect()
+    } else if let Some((_, tip_files)) = duplicate_prefixes.last() {
+        // In implicit sequential mode, if multiple files share the last prefix, surface them as heads.
+        let last_name = by_name.keys().next_back().cloned().unwrap_or_default();
+        let last_prefix: String = last_name.chars().take(4).collect();
+        if tip_files
+            .first()
+            .is_some_and(|n| n.starts_with(&last_prefix))
+        {
+            tip_files.clone()
+        } else {
+            vec![last_name]
+        }
+    } else {
+        by_name.keys().next_back().cloned().into_iter().collect()
+    };
+
+    Ok(MigrationLinearityReport {
+        total_migrations,
+        heads,
+        duplicate_prefixes,
+        missing_dependencies,
+    })
+}
+
 /// Apply migration files in dependency/filename order. Files use `-- up` and `-- down` markers;
 /// `-- no-down` explicitly records an unavailable reverse migration.
 pub async fn migrate_from_dir(

@@ -1120,3 +1120,59 @@ fn test_squash_migrations_invertible_and_non_invertible() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_linear_migrations_detects_single_head_branches_and_duplicate_prefixes() {
+    let suffix = unique_suffix();
+    let dir = std::env::temp_dir().join(format!("djangors_mig_linear_{suffix}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Empty dir is trivially linear.
+    let empty = check_linear_migrations(&dir).unwrap();
+    assert!(empty.is_linear());
+    assert_eq!(empty.total_migrations, 0);
+
+    // Sequential migrations -> single head, linear.
+    write_migration(&dir, 1, "initial", "CREATE TABLE a (id INT);", None);
+    write_migration(&dir, 2, "add_b", "CREATE TABLE b (id INT);", None);
+    let seq = check_linear_migrations(&dir).unwrap();
+    assert!(seq.is_linear());
+    assert_eq!(seq.heads, vec!["0002_add_b"]);
+
+    // Duplicate prefix 0002 -> non-linear.
+    write_migration(&dir, 2, "add_c", "CREATE TABLE c (id INT);", None);
+    let dup = check_linear_migrations(&dir).unwrap();
+    assert!(!dup.is_linear());
+    assert_eq!(dup.duplicate_prefixes.len(), 1);
+
+    // Explicit DAG with two branches depending on 0001_initial -> 2 heads, non-linear.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0001_initial.sql"), "-- up\nSELECT 1;\n").unwrap();
+    std::fs::write(
+        dir.join("0002_branch_a.sql"),
+        "-- dependencies: 0001_initial\n-- up\nSELECT 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("0003_branch_b.sql"),
+        "-- dependencies: 0001_initial\n-- up\nSELECT 1;\n",
+    )
+    .unwrap();
+    let branched = check_linear_migrations(&dir).unwrap();
+    assert!(!branched.is_linear());
+    assert_eq!(branched.heads, vec!["0002_branch_a", "0003_branch_b"]);
+
+    // Merge migration depending on both branches -> back to 1 head, linear.
+    std::fs::write(
+        dir.join("0004_merge.sql"),
+        "-- dependencies: 0002_branch_a, 0003_branch_b\n-- up\nSELECT 1;\n",
+    )
+    .unwrap();
+    let merged = check_linear_migrations(&dir).unwrap();
+    assert!(merged.is_linear());
+    assert_eq!(merged.heads, vec!["0004_merge"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

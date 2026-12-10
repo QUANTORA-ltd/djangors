@@ -90,7 +90,17 @@ pub fn new(name: &str) -> Result<(), String> {
 }
 
 /// Create a new Djangors project with the specified starter kit.
+#[allow(dead_code)]
 pub fn new_with_starter(name: &str, starter: crate::cli::StarterKit) -> Result<(), String> {
+    new_with_options(name, starter, None)
+}
+
+/// Create a new Djangors project with the specified starter kit and optional CI workflow.
+pub fn new_with_options(
+    name: &str,
+    starter: crate::cli::StarterKit,
+    ci: Option<crate::cli::CiProvider>,
+) -> Result<(), String> {
     let target_dir = std::path::Path::new(name);
     let crate_name = target_dir
         .file_name()
@@ -379,6 +389,99 @@ Then visit http://127.0.0.1:8000/.
 
     std::fs::write(target_dir.join("README.md"), readme)
         .map_err(|e| format!("failed to write '{name}/README.md': {e}"))?;
+
+    // Fast parallel test configuration for `cargo-nextest` / `dj test`.
+    std::fs::create_dir_all(target_dir.join(".config"))
+        .map_err(|e| format!("failed to create directory '{name}/.config': {e}"))?;
+    let nextest_toml = r#"[profile.default]
+slow-timeout = { period = "15s", terminate-after = 4 }
+
+[profile.ci]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 6 }
+
+[profile.ci.junit]
+path = "junit.xml"
+"#;
+    std::fs::write(target_dir.join(".config/nextest.toml"), nextest_toml)
+        .map_err(|e| format!("failed to write '{name}/.config/nextest.toml': {e}"))?;
+
+    if let Some(provider) = ci {
+        match provider {
+            crate::cli::CiProvider::Circleci => {
+                std::fs::create_dir_all(target_dir.join(".circleci"))
+                    .map_err(|e| format!("failed to create '{name}/.circleci': {e}"))?;
+                let circleci_yml = r#"version: 2.1
+
+jobs:
+  test:
+    docker:
+      - image: cimg/rust:1.96
+    resource_class: medium
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - cargo-v1-{{ checksum "Cargo.lock" }}
+            - cargo-v1-
+      - run:
+          name: Install cargo-nextest & dj
+          command: |
+            cargo nextest --version >/dev/null 2>&1 || cargo install cargo-nextest --locked
+      - run:
+          name: Check migration linearity
+          command: |
+            if [ -d migrations ]; then
+              dj makemigrations --check-linear
+            fi
+      - run:
+          name: Run tests (container-aware workers)
+          command: TEST_BACKEND=sqlite cargo nextest run --profile ci --test-threads 2
+      - store_test_results:
+          path: target/nextest/ci
+      - save_cache:
+          key: cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - target
+
+workflows:
+  ci:
+    jobs:
+      - test
+"#;
+                std::fs::write(target_dir.join(".circleci/config.yml"), circleci_yml)
+                    .map_err(|e| format!("failed to write '{name}/.circleci/config.yml': {e}"))?;
+            }
+            crate::cli::CiProvider::Github => {
+                std::fs::create_dir_all(target_dir.join(".github/workflows"))
+                    .map_err(|e| format!("failed to create '{name}/.github/workflows': {e}"))?;
+                let github_yml = r#"name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - name: Run tests
+        env:
+          TEST_BACKEND: sqlite
+        run: cargo nextest run --profile ci
+"#;
+                std::fs::write(target_dir.join(".github/workflows/ci.yml"), github_yml).map_err(
+                    |e| format!("failed to write '{name}/.github/workflows/ci.yml': {e}"),
+                )?;
+            }
+        }
+    }
 
     let git_res = std::process::Command::new("git")
         .arg("init")
@@ -1295,6 +1398,12 @@ pub fn check(deploy: bool) -> Result<Vec<String>, String> {
             }
         }
     }
+    if deploy && Path::new("migrations").is_dir() {
+        match djangors_migrations::check_linear_migrations(Path::new("migrations")) {
+            Ok(report) => issues.extend(report.format_issues()),
+            Err(e) => issues.push(format!("failed to check migration linearity: {e}")),
+        }
+    }
     Ok(issues)
 }
 
@@ -1706,9 +1815,37 @@ pub async fn runworker(poll_interval_secs: u64) {
 }
 
 /// Generate new migrations.
-pub fn makemigrations(_check: bool) -> Result<(), String> {
+#[allow(dead_code)]
+pub fn makemigrations(check: bool) -> Result<(), String> {
+    makemigrations_with_options(check, false)
+}
+
+/// Generate new migrations or check migration history linearity (`--check-linear`).
+pub fn makemigrations_with_options(check: bool, check_linear: bool) -> Result<(), String> {
     require_project_root()?;
-    let check = _check;
+    if check_linear {
+        let dir = Path::new("migrations");
+        if dir.is_dir() {
+            let report = djangors_migrations::check_linear_migrations(dir)
+                .map_err(|e| format!("failed to inspect migrations: {e}"))?;
+            if !report.is_linear() {
+                return Err(format!(
+                    "non-linear migration history:\n- {}",
+                    report.format_issues().join("\n- ")
+                ));
+            }
+            let head_label = report.heads.first().map(String::as_str).unwrap_or("<none>");
+            println!(
+                "[dj makemigrations] migration history is linear ({} file(s), head: {head_label})",
+                report.total_migrations
+            );
+        } else {
+            println!("[dj makemigrations] no migrations/ directory found (linear by default)");
+        }
+        if !check {
+            return Ok(());
+        }
+    }
     let dialect =
         djangors_db::Dialect::from_url(&std::env::var("DATABASE_URL").unwrap_or_default());
     let current = introspect_models()?;
@@ -2079,13 +2216,191 @@ pub async fn shell() -> Result<(), String> {
     Ok(())
 }
 
-/// Run the test suite.
+/// Options for running the test suite via `dj test`.
+#[derive(Debug, Default, Clone)]
+pub struct TestRunOptions {
+    /// Explicit parallel test worker count (defaults to container-aware CPU count).
+    pub workers: Option<usize>,
+    /// Force `TEST_BACKEND=sqlite`.
+    pub sqlite: bool,
+    /// Force `TEST_BACKEND=postgres`.
+    pub postgres: bool,
+    /// Enable fast dev toolchain (`target/fast-dev`, fast linker, Cranelift, `fast-dev` feature).
+    pub fast: bool,
+    /// Disable `cargo-nextest` auto-detection and force `cargo test`.
+    pub no_nextest: bool,
+    /// Optional JUnit XML path (selects nextest `ci` profile when using nextest).
+    pub junit: Option<PathBuf>,
+    /// Extra filter or runner arguments passed through.
+    pub args: Vec<String>,
+}
+
+/// Parses Linux cgroup v2 `cpu.max` content (`"<quota> <period>"`) into a ceiling
+/// worker count (`>= 1`). Returns `None` for `"max ..."` or unparseable input.
+pub fn parse_cgroup_v2_cpu_max(content: &str) -> Option<usize> {
+    let mut parts = content.split_whitespace();
+    let quota_str = parts.next()?;
+    if quota_str == "max" {
+        return None;
+    }
+    let period_str = parts.next()?;
+    let quota: f64 = quota_str.parse().ok()?;
+    let period: f64 = period_str.parse().ok()?;
+    if period <= 0.0 || quota <= 0.0 {
+        return None;
+    }
+    Some((quota / period).ceil().max(1.0) as usize)
+}
+
+/// Detects the effective CPU budget for parallel test workers, respecting Linux
+/// container cgroup v2/v1 CPU quotas so CI containers never OOM by spawning 36+ workers
+/// on a 2-vCPU container.
+pub fn detect_container_cpus() -> usize {
+    let host_cpus = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(2)
+        .max(1);
+
+    if let Ok(content) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+        if let Some(capped) = parse_cgroup_v2_cpu_max(&content) {
+            return capped.min(host_cpus).max(1);
+        }
+    }
+
+    if let (Ok(q_raw), Ok(p_raw)) = (
+        std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+        std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+    ) {
+        if let (Ok(quota), Ok(period)) = (q_raw.trim().parse::<i64>(), p_raw.trim().parse::<i64>())
+        {
+            if quota > 0 && period > 0 {
+                let capped = ((quota as f64) / (period as f64)).ceil().max(1.0) as usize;
+                return capped.min(host_cpus).max(1);
+            }
+        }
+    }
+
+    host_cpus
+}
+
+pub(crate) fn build_test_command(
+    opts: &TestRunOptions,
+    has_nextest: bool,
+    toolchain: &FastDevToolchain,
+) -> std::process::Command {
+    let workers = opts.workers.unwrap_or_else(detect_container_cpus).max(1);
+    let mut cmd = std::process::Command::new("cargo");
+    let use_nightly = opts.fast && toolchain.has_cranelift;
+    if use_nightly {
+        cmd.arg("+nightly");
+    }
+
+    let use_nextest = has_nextest && !opts.no_nextest;
+    if use_nextest {
+        if std::env::var_os("NEXTEST_RUN_ID").is_some() || opts.junit.is_some() {
+            cmd.env_remove("NEXTEST_PROFILE");
+        }
+        cmd.args(["nextest", "run", "--test-threads", &workers.to_string()]);
+        if opts.junit.is_some() {
+            cmd.args(["--profile", "ci"]);
+        }
+        if opts.fast {
+            if let Some(ref feat) = toolchain.dylib_feature {
+                cmd.args(["--features", feat]);
+            }
+        }
+        cmd.args(&opts.args);
+    } else {
+        cmd.arg("test");
+        if opts.fast {
+            if let Some(ref feat) = toolchain.dylib_feature {
+                cmd.args(["--features", feat]);
+            }
+        }
+        let mut passthrough = Vec::new();
+        let mut user_after_sep = Vec::new();
+        let mut seen_sep = false;
+        for a in &opts.args {
+            if a == "--" && !seen_sep {
+                seen_sep = true;
+            } else if seen_sep {
+                user_after_sep.push(a.as_str());
+            } else {
+                passthrough.push(a.as_str());
+            }
+        }
+        cmd.args(passthrough);
+        cmd.arg("--");
+        cmd.args(["--test-threads", &workers.to_string()]);
+        cmd.args(user_after_sep);
+    }
+
+    if opts.sqlite {
+        cmd.env("TEST_BACKEND", "sqlite");
+    } else if opts.postgres {
+        cmd.env("TEST_BACKEND", "postgres");
+    }
+
+    if opts.fast {
+        let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
+        let mut needs_isolated = false;
+        if let Some(linker) = toolchain.linker {
+            if !rustflags.is_empty() {
+                rustflags.push(' ');
+            }
+            rustflags.push_str(&format!("-C link-arg=-fuse-ld={linker}"));
+            needs_isolated = true;
+        }
+        if toolchain.has_cranelift {
+            if !rustflags.is_empty() {
+                rustflags.push(' ');
+            }
+            rustflags.push_str("-Zcodegen-backend=cranelift");
+            needs_isolated = true;
+        }
+        if needs_isolated {
+            if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+                cmd.env("CARGO_TARGET_DIR", "target/fast-dev");
+            }
+            cmd.env("RUSTFLAGS", rustflags);
+        }
+    }
+
+    cmd
+}
+
+/// Run the test suite with default options.
+#[allow(dead_code)]
 pub fn test() -> Result<(), String> {
+    test_with_options(&TestRunOptions::default())
+}
+
+/// Run the test suite with explicit worker, backend, fast-toolchain, and JUnit options.
+pub fn test_with_options(opts: &TestRunOptions) -> Result<(), String> {
     require_project_root()?;
-    let status = std::process::Command::new("cargo")
-        .arg("test")
+    let manifest_toml = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
+    let toolchain = if opts.fast {
+        detect_fast_dev_toolchain(&manifest_toml)
+    } else {
+        FastDevToolchain {
+            dylib_feature: None,
+            linker: None,
+            has_cranelift: false,
+            has_sccache: false,
+        }
+    };
+    let has_nextest = !opts.no_nextest
+        && std::process::Command::new("cargo")
+            .args(["nextest", "--version"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+
+    let mut cmd = build_test_command(opts, has_nextest, &toolchain);
+    let status = cmd
         .status()
-        .map_err(|e| format!("failed to run cargo test: {e}"))?;
+        .map_err(|e| format!("failed to run test command: {e}"))?;
 
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));

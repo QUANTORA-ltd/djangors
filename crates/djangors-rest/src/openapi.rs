@@ -679,6 +679,146 @@ impl OpenApiBuilder {
     pub fn to_typescript(&self) -> String {
         generate_typescript_client(&self.build())
     }
+
+    /// Mounts the OpenAPI 3.1 JSON spec at `spec_path` and an interactive Scalar
+    /// API reference UI at `docs_path` onto `router`.
+    pub fn mount_on(
+        self,
+        router: djangors_core::Router,
+        docs_path: &str,
+        spec_path: &str,
+    ) -> djangors_core::Router {
+        self.mount_with_ui(router, docs_path, spec_path, DocsUi::Scalar)
+    }
+
+    /// Mounts the OpenAPI 3.1 JSON spec at `spec_path` and an interactive API
+    /// documentation UI (`Scalar`, `SwaggerUi`, or `Redoc`) at `docs_path`.
+    pub fn mount_with_ui(
+        self,
+        router: djangors_core::Router,
+        docs_path: &str,
+        spec_path: &str,
+        ui: DocsUi,
+    ) -> djangors_core::Router {
+        mount_openapi_docs(router, docs_path, spec_path, self.build(), ui)
+    }
+}
+
+/// Interactive OpenAPI documentation UI renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DocsUi {
+    /// Modern interactive reference powered by Scalar (default).
+    #[default]
+    Scalar,
+    /// Classic Swagger UI playground.
+    SwaggerUi,
+    /// Clean three-panel ReDoc reference.
+    Redoc,
+}
+
+fn escape_html_attr(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+/// Renders standalone HTML for an interactive OpenAPI documentation page pointing
+/// at `spec_url` using the requested [`DocsUi`].
+pub fn openapi_docs_html(title: &str, spec_url: &str, ui: DocsUi) -> String {
+    let safe_title = escape_html_attr(title);
+    let safe_url = escape_html_attr(spec_url);
+    match ui {
+        DocsUi::Scalar => format!(
+            "<!doctype html>\n\
+             <html lang=\"en\">\n\
+             <head>\n\
+               <meta charset=\"utf-8\" />\n\
+               <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
+               <title>{safe_title}</title>\n\
+             </head>\n\
+             <body>\n\
+               <script id=\"api-reference\" data-url=\"{safe_url}\"></script>\n\
+               <script src=\"https://cdn.jsdelivr.net/npm/@scalar/api-reference\"></script>\n\
+             </body>\n\
+             </html>\n"
+        ),
+        DocsUi::SwaggerUi => format!(
+            "<!doctype html>\n\
+             <html lang=\"en\">\n\
+             <head>\n\
+               <meta charset=\"utf-8\" />\n\
+               <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
+               <title>{safe_title}</title>\n\
+               <link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\" />\n\
+             </head>\n\
+             <body>\n\
+               <div id=\"swagger-ui\"></div>\n\
+               <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\"></script>\n\
+               <script>window.onload = function() {{ SwaggerUIBundle({{ url: \"{safe_url}\", dom_id: \"#swagger-ui\" }}); }};</script>\n\
+             </body>\n\
+             </html>\n"
+        ),
+        DocsUi::Redoc => format!(
+            "<!doctype html>\n\
+             <html lang=\"en\">\n\
+             <head>\n\
+               <meta charset=\"utf-8\" />\n\
+               <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
+               <title>{safe_title}</title>\n\
+             </head>\n\
+             <body>\n\
+               <redoc spec-url=\"{safe_url}\"></redoc>\n\
+               <script src=\"https://cdn.jsdelivr.net/npm/redoc@latest/bundles/redoc.standalone.js\"></script>\n\
+             </body>\n\
+             </html>\n"
+        ),
+    }
+}
+
+/// Mounts a pre-built OpenAPI JSON specification at `spec_path` and an interactive
+/// documentation UI at `docs_path` onto `router`.
+pub fn mount_openapi_docs(
+    router: djangors_core::Router,
+    docs_path: &str,
+    spec_path: &str,
+    spec: serde_json::Value,
+    ui: DocsUi,
+) -> djangors_core::Router {
+    let title = spec
+        .get("info")
+        .and_then(|i| i.get("title"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("API Docs")
+        .to_string();
+    let spec_json = std::sync::Arc::new(
+        serde_json::to_string_pretty(&spec).unwrap_or_else(|_| "{}".to_string()),
+    );
+    let docs_html = std::sync::Arc::new(openapi_docs_html(&title, spec_path, ui));
+
+    let spec_body = std::sync::Arc::clone(&spec_json);
+    let html_body = std::sync::Arc::clone(&docs_html);
+
+    router
+        .get(spec_path, move |_req, _params| {
+            let body = std::sync::Arc::clone(&spec_body);
+            async move {
+                Ok(djangors_core::Response::json_bytes(
+                    djangors_core::StatusCode::OK,
+                    body.as_bytes().to_vec(),
+                ))
+            }
+        })
+        .get(docs_path, move |_req, _params| {
+            let body = std::sync::Arc::clone(&html_body);
+            async move {
+                Ok(djangors_core::Response::html(
+                    djangors_core::StatusCode::OK,
+                    body.as_str(),
+                ))
+            }
+        })
 }
 
 /// Generates a complete TypeScript definitions and typed `fetch` client module
@@ -1370,5 +1510,42 @@ mod endpoint_openapi_tests {
         assert!(ts.contains(
             "async refundPayment(id: string | number, body: RefundInput): Promise<ReceiptOut>"
         ));
+    }
+
+    #[tokio::test]
+    async fn mount_openapi_docs_serves_spec_and_ui_html() {
+        let router = OpenApiBuilder::new("VarianTrade <API>", "1.0.0").mount_on(
+            djangors_core::Router::new(),
+            "/docs",
+            "/openapi.json",
+        );
+
+        let spec_req = djangors_core::Request::new(
+            hyper::Method::GET,
+            "/openapi.json".parse().unwrap(),
+            hyper::HeaderMap::new(),
+            bytes::Bytes::new(),
+        );
+        let spec_resp = router.handle(spec_req).await.unwrap();
+        assert_eq!(spec_resp.status(), djangors_core::StatusCode::OK);
+        let spec_json: serde_json::Value = serde_json::from_slice(spec_resp.body()).unwrap();
+        assert_eq!(spec_json["openapi"], "3.1.0");
+
+        let docs_req = djangors_core::Request::new(
+            hyper::Method::GET,
+            "/docs".parse().unwrap(),
+            hyper::HeaderMap::new(),
+            bytes::Bytes::new(),
+        );
+        let docs_resp = router.handle(docs_req).await.unwrap();
+        assert_eq!(docs_resp.status(), djangors_core::StatusCode::OK);
+        let html = String::from_utf8_lossy(docs_resp.body());
+        assert!(html.contains("data-url=\"/openapi.json\""));
+        assert!(html.contains("VarianTrade &lt;API&gt;"));
+
+        let swagger = openapi_docs_html("API", "/openapi.json", DocsUi::SwaggerUi);
+        assert!(swagger.contains("SwaggerUIBundle"));
+        let redoc = openapi_docs_html("API", "/openapi.json", DocsUi::Redoc);
+        assert!(redoc.contains("<redoc spec-url=\"/openapi.json\">"));
     }
 }

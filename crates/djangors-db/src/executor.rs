@@ -24,18 +24,27 @@ pub enum Conn<'a> {
     /// Run against a single PostgreSQL connection in a transaction.
     #[cfg(feature = "postgres")]
     PgTx(&'a mut PgConnection),
+    /// Run against a mutex-guarded PostgreSQL connection held in a test transaction.
+    #[cfg(feature = "postgres")]
+    PgSharedTx(&'a tokio::sync::Mutex<sqlx::pool::PoolConnection<sqlx::Postgres>>),
     /// Run against the SQLite connection pool.
     #[cfg(feature = "sqlite")]
     SqlitePool(&'a SqlitePool),
     /// Run against a single SQLite connection in a transaction.
     #[cfg(feature = "sqlite")]
     SqliteTx(&'a mut SqliteConnection),
+    /// Run against a mutex-guarded SQLite connection held in a test transaction.
+    #[cfg(feature = "sqlite")]
+    SqliteSharedTx(&'a tokio::sync::Mutex<sqlx::pool::PoolConnection<sqlx::Sqlite>>),
     /// Run against the MySQL connection pool.
     #[cfg(feature = "mysql")]
     MySqlPool(&'a MySqlPool),
     /// Run against a single MySQL connection in a transaction.
     #[cfg(feature = "mysql")]
     MySqlTx(&'a mut MySqlConnection),
+    /// Run against a mutex-guarded MySQL connection held in a test transaction.
+    #[cfg(feature = "mysql")]
+    MySqlSharedTx(&'a tokio::sync::Mutex<sqlx::pool::PoolConnection<sqlx::MySql>>),
 }
 
 #[cfg(feature = "postgres")]
@@ -149,6 +158,13 @@ impl<'a> Conn<'a> {
                 let rows = q.fetch_all(&mut **tx).await?;
                 Ok(rows.into_iter().map(DbRow::Pg).collect())
             }
+            #[cfg(feature = "postgres")]
+            Conn::PgSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_pg_query(sql, params);
+                let rows = q.fetch_all(&mut **guard).await?;
+                Ok(rows.into_iter().map(DbRow::Pg).collect())
+            }
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => {
                 let q = build_sqlite_query(sql, params);
@@ -161,6 +177,13 @@ impl<'a> Conn<'a> {
                 let rows = q.fetch_all(&mut **tx).await?;
                 Ok(rows.into_iter().map(DbRow::Sqlite).collect())
             }
+            #[cfg(feature = "sqlite")]
+            Conn::SqliteSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_sqlite_query(sql, params);
+                let rows = q.fetch_all(&mut **guard).await?;
+                Ok(rows.into_iter().map(DbRow::Sqlite).collect())
+            }
             #[cfg(feature = "mysql")]
             Conn::MySqlPool(pool) => {
                 let q = build_mysql_query(sql, params);
@@ -171,6 +194,13 @@ impl<'a> Conn<'a> {
             Conn::MySqlTx(tx) => {
                 let q = build_mysql_query(sql, params);
                 let rows = q.fetch_all(&mut **tx).await?;
+                Ok(rows.into_iter().map(DbRow::MySql).collect())
+            }
+            #[cfg(feature = "mysql")]
+            Conn::MySqlSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_mysql_query(sql, params);
+                let rows = q.fetch_all(&mut **guard).await?;
                 Ok(rows.into_iter().map(DbRow::MySql).collect())
             }
         };
@@ -209,6 +239,13 @@ impl<'a> Conn<'a> {
                 let row = q.fetch_one(&mut **tx).await?;
                 Ok(DbRow::Pg(row))
             }
+            #[cfg(feature = "postgres")]
+            Conn::PgSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_pg_query(sql, params);
+                let row = q.fetch_one(&mut **guard).await?;
+                Ok(DbRow::Pg(row))
+            }
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => {
                 let q = build_sqlite_query(sql, params);
@@ -221,6 +258,13 @@ impl<'a> Conn<'a> {
                 let row = q.fetch_one(&mut **tx).await?;
                 Ok(DbRow::Sqlite(row))
             }
+            #[cfg(feature = "sqlite")]
+            Conn::SqliteSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_sqlite_query(sql, params);
+                let row = q.fetch_one(&mut **guard).await?;
+                Ok(DbRow::Sqlite(row))
+            }
             #[cfg(feature = "mysql")]
             Conn::MySqlPool(pool) => {
                 let q = build_mysql_query(sql, params);
@@ -231,6 +275,13 @@ impl<'a> Conn<'a> {
             Conn::MySqlTx(tx) => {
                 let q = build_mysql_query(sql, params);
                 let row = q.fetch_one(&mut **tx).await?;
+                Ok(DbRow::MySql(row))
+            }
+            #[cfg(feature = "mysql")]
+            Conn::MySqlSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_mysql_query(sql, params);
+                let row = q.fetch_one(&mut **guard).await?;
                 Ok(DbRow::MySql(row))
             }
         };
@@ -271,6 +322,13 @@ impl<'a> Conn<'a> {
                 let row = q.fetch_optional(&mut **tx).await?;
                 Ok(row.map(DbRow::Pg))
             }
+            #[cfg(feature = "postgres")]
+            Conn::PgSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_pg_query(sql, params);
+                let row = q.fetch_optional(&mut **guard).await?;
+                Ok(row.map(DbRow::Pg))
+            }
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => {
                 let q = build_sqlite_query(sql, params);
@@ -283,6 +341,13 @@ impl<'a> Conn<'a> {
                 let row = q.fetch_optional(&mut **tx).await?;
                 Ok(row.map(DbRow::Sqlite))
             }
+            #[cfg(feature = "sqlite")]
+            Conn::SqliteSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_sqlite_query(sql, params);
+                let row = q.fetch_optional(&mut **guard).await?;
+                Ok(row.map(DbRow::Sqlite))
+            }
             #[cfg(feature = "mysql")]
             Conn::MySqlPool(pool) => {
                 let q = build_mysql_query(sql, params);
@@ -293,6 +358,13 @@ impl<'a> Conn<'a> {
             Conn::MySqlTx(tx) => {
                 let q = build_mysql_query(sql, params);
                 let row = q.fetch_optional(&mut **tx).await?;
+                Ok(row.map(DbRow::MySql))
+            }
+            #[cfg(feature = "mysql")]
+            Conn::MySqlSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_mysql_query(sql, params);
+                let row = q.fetch_optional(&mut **guard).await?;
                 Ok(row.map(DbRow::MySql))
             }
         };
@@ -327,6 +399,13 @@ impl<'a> Conn<'a> {
                 let res = q.execute(&mut **tx).await?;
                 Ok(res.rows_affected())
             }
+            #[cfg(feature = "postgres")]
+            Conn::PgSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_pg_query(sql, params);
+                let res = q.execute(&mut **guard).await?;
+                Ok(res.rows_affected())
+            }
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => {
                 let q = build_sqlite_query(sql, params);
@@ -337,6 +416,13 @@ impl<'a> Conn<'a> {
             Conn::SqliteTx(tx) => {
                 let q = build_sqlite_query(sql, params);
                 let res = q.execute(&mut **tx).await?;
+                Ok(res.rows_affected())
+            }
+            #[cfg(feature = "sqlite")]
+            Conn::SqliteSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_sqlite_query(sql, params);
+                let res = q.execute(&mut **guard).await?;
                 Ok(res.rows_affected())
             }
             #[cfg(feature = "mysql")]
@@ -351,6 +437,13 @@ impl<'a> Conn<'a> {
                 let res = q.execute(&mut **tx).await?;
                 Ok(res.rows_affected())
             }
+            #[cfg(feature = "mysql")]
+            Conn::MySqlSharedTx(mutex) => {
+                let mut guard = mutex.lock().await;
+                let q = build_mysql_query(sql, params);
+                let res = q.execute(&mut **guard).await?;
+                Ok(res.rows_affected())
+            }
         };
         if let Some(t0) = start {
             crate::query_log::record_query(sql, params.len(), t0.elapsed().as_micros() as u64);
@@ -362,11 +455,11 @@ impl<'a> Conn<'a> {
     pub fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "postgres")]
-            Conn::PgPool(_) | Conn::PgTx(_) => Dialect::Postgres,
+            Conn::PgPool(_) | Conn::PgTx(_) | Conn::PgSharedTx(_) => Dialect::Postgres,
             #[cfg(feature = "sqlite")]
-            Conn::SqlitePool(_) | Conn::SqliteTx(_) => Dialect::Sqlite,
+            Conn::SqlitePool(_) | Conn::SqliteTx(_) | Conn::SqliteSharedTx(_) => Dialect::Sqlite,
             #[cfg(feature = "mysql")]
-            Conn::MySqlPool(_) | Conn::MySqlTx(_) => Dialect::MySql,
+            Conn::MySqlPool(_) | Conn::MySqlTx(_) | Conn::MySqlSharedTx(_) => Dialect::MySql,
         }
     }
 
@@ -374,11 +467,11 @@ impl<'a> Conn<'a> {
     pub fn in_transaction(&self) -> bool {
         match self {
             #[cfg(feature = "postgres")]
-            Conn::PgTx(_) => true,
+            Conn::PgTx(_) | Conn::PgSharedTx(_) => true,
             #[cfg(feature = "sqlite")]
-            Conn::SqliteTx(_) => true,
+            Conn::SqliteTx(_) | Conn::SqliteSharedTx(_) => true,
             #[cfg(feature = "mysql")]
-            Conn::MySqlTx(_) => true,
+            Conn::MySqlTx(_) | Conn::MySqlSharedTx(_) => true,
             _ => false,
         }
     }
@@ -489,14 +582,20 @@ impl DbExecutor for Conn<'_> {
             Conn::PgPool(pool) => Conn::PgPool(pool),
             #[cfg(feature = "postgres")]
             Conn::PgTx(tx) => Conn::PgTx(tx),
+            #[cfg(feature = "postgres")]
+            Conn::PgSharedTx(mutex) => Conn::PgSharedTx(mutex),
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => Conn::SqlitePool(pool),
             #[cfg(feature = "sqlite")]
             Conn::SqliteTx(tx) => Conn::SqliteTx(tx),
+            #[cfg(feature = "sqlite")]
+            Conn::SqliteSharedTx(mutex) => Conn::SqliteSharedTx(mutex),
             #[cfg(feature = "mysql")]
             Conn::MySqlPool(pool) => Conn::MySqlPool(pool),
             #[cfg(feature = "mysql")]
             Conn::MySqlTx(tx) => Conn::MySqlTx(tx),
+            #[cfg(feature = "mysql")]
+            Conn::MySqlSharedTx(mutex) => Conn::MySqlSharedTx(mutex),
         }
     }
 }

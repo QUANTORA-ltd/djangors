@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-7002954a.js";
+            window.path_to_searchindex_js = "../searchindex-ab02524b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -594,6 +594,12 @@ let squashed_path = squash_migrations(
     "0001_squashed_0005",
 )?;
 <span class="boring">}</span></code></pre>
+<ul>
+<li><strong>Linear Migration CI Gate (<code>dj makemigrations --check-linear</code> &amp; <code>check_linear_migrations</code>)</strong>: Catch parallel feature branches that introduce duplicate numeric prefixes, missing <code>-- dependencies:</code>, or multiple migration heads before deploying:</li>
+</ul>
+<pre><code class="language-bash">dj makemigrations --check-linear
+</code></pre>
+<p><code>dj check --deploy</code> also runs <code>check_linear_migrations</code> automatically whenever a <code>migrations/</code> directory is present.</p>
 
                     </main>
 
