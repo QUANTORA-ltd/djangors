@@ -367,6 +367,99 @@ pub enum Commands {
     /// List all registered HTTP routes in the current project.
     #[command(name = "showurls")]
     Showurls,
+    /// Run fast crate-scoped typechecking (`cargo check`) with optional watch mode.
+    #[command(name = "check-types")]
+    CheckTypes {
+        /// Specific workspace package(s) to check (repeatable; checks workspace if omitted).
+        #[arg(short = 'p', long = "package")]
+        package: Vec<String>,
+        /// Watch Rust source files and typecheck only the owning crate on each save.
+        #[arg(long)]
+        watch: bool,
+        /// Include tests, examples, and benches (`--all-targets`).
+        #[arg(long)]
+        all_targets: bool,
+        /// Use `target/fast-dev` and `sccache` when available.
+        #[arg(long)]
+        fast: bool,
+    },
+    /// Database utilities including instant PostgreSQL template snapshots.
+    #[command(name = "db")]
+    Db {
+        /// Database subcommand.
+        #[command(subcommand)]
+        action: DbCommands,
+    },
+}
+
+/// Subcommands for `dj db`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum DbCommands {
+    /// Instant PostgreSQL template snapshots (`CREATE DATABASE ... TEMPLATE`).
+    #[command(name = "snapshot")]
+    Snapshot {
+        /// Snapshot subcommand.
+        #[command(subcommand)]
+        action: SnapshotCommands,
+    },
+}
+
+/// Subcommands for `dj db snapshot`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum SnapshotCommands {
+    /// Save the current database as a reusable PostgreSQL template snapshot.
+    #[command(name = "save")]
+    Save {
+        /// Snapshot name (stored as `djangors_devsnap_<name>`).
+        name: String,
+        /// Overwrite an existing snapshot with the same name.
+        #[arg(long)]
+        force: bool,
+        /// Optional database URL override (defaults to `DATABASE_URL`).
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Restore the target database from a saved PostgreSQL snapshot.
+    #[command(name = "restore")]
+    Restore {
+        /// Snapshot name (or full `djangors_devsnap_<name>`).
+        name: String,
+        /// Optional database URL override (defaults to `DATABASE_URL`).
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// List saved PostgreSQL snapshots.
+    #[command(name = "list")]
+    List {
+        /// Include internal test snapshots (`djangors_snap_*`) and worker DBs (`djangors_w_*`).
+        #[arg(long)]
+        all: bool,
+        /// Optional database URL override (defaults to `DATABASE_URL`).
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Drop a saved PostgreSQL snapshot.
+    #[command(name = "drop")]
+    Drop {
+        /// Snapshot name (or full database name).
+        name: String,
+        /// Optional database URL override (defaults to `DATABASE_URL`).
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Prune stale PostgreSQL snapshots.
+    #[command(name = "prune")]
+    Prune {
+        /// Snapshot name(s) to keep.
+        #[arg(long)]
+        keep: Vec<String>,
+        /// Prune internal test snapshots (`djangors_snap_*`) and worker DBs (`djangors_w_*`) instead of dev snapshots.
+        #[arg(long)]
+        all: bool,
+        /// Optional database URL override (defaults to `DATABASE_URL`).
+        #[arg(long)]
+        database_url: Option<String>,
+    },
 }
 
 /// Subcommands for `dj generate`.

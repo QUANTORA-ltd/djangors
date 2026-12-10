@@ -4,13 +4,20 @@ use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use djangors_db::config::DatabaseConfig;
+use djangors_db::snapshot::{
+    admin_database, clone_database_from_template, ensure_snapshot_template, fingerprint_str,
+    replace_db_name, snapshot_db_name, worker_snapshot_db_name, SNAPSHOT_PREFIX,
+};
 use djangors_db::{Database, DbError};
 use tokio::sync::{Mutex, OnceCell};
 
+use crate::snapshot::PgSnapshot;
+use crate::worker::worker_id;
 use crate::TestBackend;
 
 /// Lightweight handle for rolling back a [`TestTransaction`] after a test body completes
@@ -110,6 +117,13 @@ pub fn schema_key<F: 'static>(_f: &F) -> TypeId {
     TypeId::of::<F>()
 }
 
+/// Returns a deterministic name tag for a concrete schema setup function item `F`,
+/// used to derive content-addressed PostgreSQL template and per-worker database names.
+#[doc(hidden)]
+pub fn schema_tag<F: 'static>(_f: &F) -> &'static str {
+    std::any::type_name::<F>()
+}
+
 /// A process-local database pool whose schema is initialized **once** per worker,
 /// handing out fast O(1)-rollback [`TestTransaction`]s to individual tests.
 pub struct SharedTestDb {
@@ -150,6 +164,42 @@ impl SharedTestDb {
         Self::new_for_backend(TestBackend::current()).await
     }
 
+    /// Creates a [`SharedTestDb`] backed by a content-addressed PostgreSQL snapshot of
+    /// `migrations_dir` (and persistent per-worker cloned DB) on Postgres, or an in-memory
+    /// database initialized once via `init` on SQLite.
+    pub async fn from_migrations_dir<F, R>(migrations_dir: &Path, init: F) -> Result<Self, String>
+    where
+        F: AsyncFnOnce(&Database) -> R,
+        R: IntoSchemaResult,
+    {
+        match TestBackend::current() {
+            TestBackend::Sqlite => {
+                let shared = Self::new_for_backend(TestBackend::Sqlite)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                shared
+                    .initialized
+                    .get_or_try_init(|| async { init(&shared.base).await.into_schema_result() })
+                    .await?;
+                Ok(shared)
+            }
+            TestBackend::Postgres => {
+                let url = std::env::var("DATABASE_URL")
+                    .map_err(|_| "DATABASE_URL environment variable is not set".to_string())?;
+                let snap = PgSnapshot::from_migrations_dir(&url, migrations_dir, init)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let worker_db = snap.worker_db().await.map_err(|e| e.to_string())?;
+                let initialized = OnceCell::new();
+                let _ = initialized.set(());
+                Ok(Self {
+                    base: worker_db,
+                    initialized,
+                })
+            }
+        }
+    }
+
     /// Runs `init` at most once for this [`SharedTestDb`], caching success for all
     /// subsequent callers in the same test worker process.
     pub async fn ensure_schema<F, Fut, R>(&self, init: F) -> Result<(), String>
@@ -181,26 +231,108 @@ static SHARED_TEST_DBS: LazyLock<Mutex<HashMap<TypeId, Arc<SharedTestDb>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Looks up or initializes the process-wide [`SharedTestDb`] for `key`, ensuring `init`
-/// runs exactly once per worker process.
+/// runs exactly once per worker process (or once globally per schema template on Postgres).
 #[doc(hidden)]
 pub async fn shared_test_db_for<F, R>(key: TypeId, init: F) -> Result<Arc<SharedTestDb>, String>
 where
-    F: for<'a> FnOnce(&'a Database) -> SharedBoxFuture<'a, R> + Send,
+    F: for<'a> FnOnce(&'a Database) -> SharedBoxFuture<'a, R> + Send + 'static,
     R: IntoSchemaResult,
 {
-    let shared = {
-        let mut map = SHARED_TEST_DBS.lock().await;
-        if let Some(existing) = map.get(&key) {
-            Arc::clone(existing)
-        } else {
-            let created = Arc::new(SharedTestDb::new().await.map_err(|e| e.to_string())?);
-            map.insert(key, Arc::clone(&created));
-            created
+    shared_test_db_for_schema(key, "default", init).await
+}
+
+/// Looks up or initializes the process-wide [`SharedTestDb`] for `(key, schema_tag)`.
+///
+/// On PostgreSQL, `schema_tag` is hashed into a template database (`djangors_snap_<hash>`)
+/// initialized once under a cross-process advisory lock, and each parallel test worker clones
+/// or reuses its own `djangors_w_<worker>_<hash>` database with `synchronous_commit = off`
+/// before running tests inside O(1)-rollback [`TestTransaction`]s.
+#[doc(hidden)]
+pub async fn shared_test_db_for_schema<F, R>(
+    key: TypeId,
+    schema_tag: &str,
+    init: F,
+) -> Result<Arc<SharedTestDb>, String>
+where
+    F: for<'b> FnOnce(&'b Database) -> SharedBoxFuture<'b, R> + Send + 'static,
+    R: IntoSchemaResult,
+{
+    if let Some(existing) = SHARED_TEST_DBS.lock().await.get(&key).cloned() {
+        existing
+            .initialized
+            .get_or_try_init(|| async { init(&existing.base).await.into_schema_result() })
+            .await?;
+        return Ok(existing);
+    }
+
+    match TestBackend::current() {
+        TestBackend::Sqlite => {
+            let shared = {
+                let mut map = SHARED_TEST_DBS.lock().await;
+                if let Some(existing) = map.get(&key) {
+                    Arc::clone(existing)
+                } else {
+                    let created = Arc::new(
+                        SharedTestDb::new_for_backend(TestBackend::Sqlite)
+                            .await
+                            .map_err(|e| e.to_string())?,
+                    );
+                    map.insert(key, Arc::clone(&created));
+                    created
+                }
+            };
+            shared
+                .initialized
+                .get_or_try_init(|| async { init(&shared.base).await.into_schema_result() })
+                .await?;
+            Ok(shared)
         }
-    };
-    shared
-        .initialized
-        .get_or_try_init(|| async { init(&shared.base).await.into_schema_result() })
-        .await?;
-    Ok(shared)
+        TestBackend::Postgres => {
+            let base_url = std::env::var("DATABASE_URL")
+                .map_err(|_| "DATABASE_URL environment variable is not set".to_string())?;
+            let fp = fingerprint_str(schema_tag);
+            let tpl_name = snapshot_db_name(SNAPSHOT_PREFIX, &fp).map_err(|e| e.to_string())?;
+
+            ensure_snapshot_template(&base_url, &tpl_name, None, async |db| {
+                init(db).await.into_schema_result()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let worker_db_name = worker_snapshot_db_name(&worker_id().to_string(), &fp)
+                .map_err(|e| e.to_string())?;
+            let admin = admin_database(&base_url).await.map_err(|e| e.to_string())?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(&worker_db_name)
+                    .fetch_one(admin.pool())
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+            if !exists {
+                clone_database_from_template(&base_url, &tpl_name, &worker_db_name)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+
+            let worker_url = replace_db_name(&base_url, &worker_db_name);
+            let worker_db = Database::connect(
+                &DatabaseConfig::new(worker_url)
+                    .max_connections(16)
+                    .min_connections(1),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let initialized = OnceCell::new();
+            let _ = initialized.set(());
+            let created = Arc::new(SharedTestDb {
+                base: worker_db,
+                initialized,
+            });
+            let mut map = SHARED_TEST_DBS.lock().await;
+            let entry = map.entry(key).or_insert(created);
+            Ok(Arc::clone(entry))
+        }
+    }
 }

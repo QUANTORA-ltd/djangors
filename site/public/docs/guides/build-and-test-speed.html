@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-ab02524b.js";
+            window.path_to_searchindex_js = "../searchindex-bbe89dd6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -410,7 +410,14 @@ let service = MiddlewareStack::new(Router::new(), true)
 <span class="boring">}</span></code></pre>
 <ul>
 <li>Split large projects into independent Cargo workspace crates with <code>dj new-app billing --crate</code> (<code>apps/billing/</code>), so editing one app does not recompile models or views in unrelated apps.</li>
-<li>Inside <code>djangors-orm</code> and <code>#[derive(Model)]</code>, <code>QuerySet&lt;T&gt;</code> and <code>save</code>/<code>update</code>/<code>delete</code>/<code>restore</code> delegate to non-generic <code>QuerySetInner</code> and <code>djangors_orm::runtime</code> helpers compiled once in <code>djangors-orm</code>.</li>
+<li>Inside <code>djangors-orm</code> and <code>#[derive(Model)]</code>, <code>QuerySet&lt;T&gt;</code> and <code>save</code>/<code>update</code>/<code>delete</code>/<code>restore</code> delegate to non-generic <code>QuerySetInner</code> and <code>djangors_orm::runtime</code> boxed-future helpers compiled once in <code>djangors-orm</code>.</li>
+</ul>
+<h3 id="4-faster-typechecking-djangorslean-djangorstest_only--dj-check-types---watch"><a class="header" href="#4-faster-typechecking-djangorslean-djangorstest_only--dj-check-types---watch">4. Faster Typechecking (<code>#[djangors(lean)]</code>, <code>#[djangors(test_only)]</code>, &amp; <code>dj check-types --watch</code>)</a></h3>
+<ul>
+<li><strong><code>#[djangors(lean)]</code></strong> on <code>#[derive(Model)]</code> skips generating <code>&lt;Model&gt;FormCleaned</code> / <code>ModelForm</code> (<code>no_form</code>) and per-field <code>write_json</code> codegen (<code>runtime_json</code>), shrinking generated AST per API model.</li>
+<li><strong><code>const</code> <code>ModelMeta</code> &amp; signals</strong>: <code>#[derive(Model)]</code> emits <code>static META</code> and <code>static SIGNAL</code> directly via <code>const fn</code> with zero <code>OnceLock</code> closures and zero per-model <code>async fn</code> state machines.</li>
+<li><strong><code>#[djangors(test_only)]</code></strong> on <code>#[derive(Factory)]</code> gates the generated <code>&lt;Model&gt;Factory</code> builder behind <code>#[cfg(test)]</code> so normal <code>cargo check</code> skips factory codegen.</li>
+<li><strong><code>dj check-types --watch [--fast]</code></strong>: Watches <code>.rs</code> changes and runs <code>cargo check --message-format=short -p &lt;owning-crate&gt;</code> for sub-second crate-scoped typechecks.</li>
 </ul>
 <blockquote>
 <p><strong>Tip:</strong> See <a href="deployment.html#keeping-binaries-and-target-small">Deployment</a> for production Docker multi-stage builds and <code>dj check --deploy</code>.</p>

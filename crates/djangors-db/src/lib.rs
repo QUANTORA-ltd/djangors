@@ -34,6 +34,8 @@ pub mod router;
 /// Backend-agnostic row abstraction.
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 pub mod row;
+/// Content-addressed PostgreSQL snapshot templates, worker DB cloning, and fast table resets.
+pub mod snapshot;
 
 pub use bind::{BindValue, NullKind};
 pub use config::DatabaseConfig;

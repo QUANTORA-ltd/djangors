@@ -43,29 +43,12 @@ pub use throttling::*;
 pub use validation::*;
 pub use viewsets::*;
 
-use std::sync::Arc;
-
+#[cfg(test)]
 use djangors_core::error::DjangorsError;
+#[cfg(test)]
 use djangors_core::path_params::PathParams;
+#[cfg(test)]
 use djangors_core::request::Request;
-use djangors_core::response::Response;
-
-fn guarded<P, F, Fut>(permission: Arc<P>, handler: F) -> impl djangors_core::Handler
-where
-    P: Permission,
-    F: Fn(Request, PathParams) -> Fut + Copy + Send + Sync + 'static,
-    Fut: std::future::Future<Output = Result<Response, DjangorsError>> + Send + 'static,
-{
-    move |req: Request, params: PathParams| {
-        let permission = permission.clone();
-        async move {
-            if !permission.has_permission(&req).await {
-                return Err(DjangorsError::Unauthorized("not authenticated".to_string()));
-            }
-            handler(req, params).await
-        }
-    }
-}
 
 #[cfg(test)]
 #[path = "tests.rs"]

@@ -697,3 +697,14 @@ resp.assert_json_value(&serde_json::json!({ "status": "created" }));
 - **Fast test password hashing** (`djangors-auth`): `FastTestHasher`, `Argon2Hasher::low_cost_for_tests()`, and `test_password_hash()` (computes a valid `$argon2id$` hash for `TEST_PASSWORD` once per process).
 - **Deterministic fakes**: `FakeClock` (`advance`, `rewind`, `set`), `TestOutbox<T>` (`assert_len`, `assert_any`), `TestHttpSink` (`assert_called`, `assert_not_called`), and `djangors_mail::InMemoryBackend` (`assert_sent_count`, `assert_sent_to`, `last_message`, `clear`).
 - **Fast test runner CLI**: `dj test --workers 4 --sqlite --fast --junit junit.xml` auto-detects `cargo-nextest` and Linux container cgroup v2/v1 CPU limits so CI containers do not OOM.
+
+---
+
+## 5. Content-Addressed PostgreSQL Snapshots & Persistent Worker DBs
+
+When running against PostgreSQL (`TEST_BACKEND=postgres`), Djangors avoids re-running migrations or dropping/recreating databases for every test:
+
+- **`PgSnapshot::from_migrations_dir` & `PgSnapshot::chain`**: Hashes your `migrations/` directory with SHA-256 (`fingerprint_dir`), builds `djangors_snap_<hash>` once under an advisory lock (`IS_TEMPLATE = true`, `ALLOW_CONNECTIONS = false`, `synchronous_commit = off`), and prunes stale snapshots automatically.
+- **Per-worker cloned DBs (`PgSnapshot::worker_db` & `#[djangors_test::test(schema = ...)]`)**: Clones with `STRATEGY = FILE_COPY` (PG 15+, with automatic `55006` backoff) into `djangors_w_<worker>_<hash>`. Warm test runs reuse the existing worker DB with **zero migrations and zero `CREATE DATABASE`**, wrapping each test in O(1) `TestTransaction` rollback.
+- **Dirty-table-only reset (`TestDatabase::reset_fast`)**: For multi-connection tests that must `COMMIT`, queries `pg_stat_user_tables` and runs `TRUNCATE TABLE ... RESTART IDENTITY CASCADE` on only the tables that were written.
+- **CI `tmpfs` tip**: Mounting PostgreSQL `PGDATA` on `/dev/shm` in CI eliminates disk fsync overhead on template clones and commits.

@@ -90,8 +90,9 @@ pub fn expand_test(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStr
             #(#attrs)*
             #[::tokio::test]
             #vis async fn #fn_name() #ret {
-                let __shared = ::djangors_test::shared_test_db_for(
+                let __shared = ::djangors_test::shared_test_db_for_schema(
                     ::djangors_test::schema_key(&#schema_fn),
+                    ::djangors_test::schema_tag(&#schema_fn),
                     |__db| ::std::boxed::Box::pin(async move { #schema_fn(__db).await }),
                 )
                 .await

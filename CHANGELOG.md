@@ -5,6 +5,25 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.4.0]
+
+Macro/framework typechecking speedups and content-addressed PostgreSQL snapshot templates for zero-migration warm test runs.
+
+### Added & Changed
+
+- **Faster Typechecking at the Macro & Framework Level (`djangors-macros`, `djangors-orm`, `djangors-rest`)**:
+  - Added `#[djangors(lean)]` (and granular `no_form` / `runtime_json`) on `#[derive(Model)]` to skip `<Model>FormCleaned` / `ModelForm` and per-field JSON codegen when not needed.
+  - Replaced per-model `OnceLock` closures in `Model::meta()` and the 4 signal getters with `const` statics (`ModelSignal::new()` is now `const fn`).
+  - Replaced per-model `async fn save/update/delete/force_delete/restore` state machines with non-async methods returning `djangors_orm::runtime::ModelFuture<'a, T>` backed by boxed runtime helpers.
+  - Added `#[djangors(test_only)]` on `#[derive(Factory)]` to gate factory codegen behind `#[cfg(test)]`, and removed unused `"extra-traits"` from `syn` in `djangors-macros`.
+  - De-monomorphized `ViewSet` route mounting (`ViewSetRouteHandlers`, `mount_viewset_handlers`, `guarded_dyn`, `parse_filter_value_meta`, `parse_pk_param`, `primary_key_field`) in `djangors-rest`.
+- **Content-Addressed PostgreSQL Snapshots & Worker DBs (`djangors-db`, `djangors-test`, `djangors-macros`)**:
+  - Added `djangors_db::snapshot` with SHA-256 `fingerprint_dir`/`fingerprint_str`, shared lazy `admin_database` pool, `STRATEGY = FILE_COPY` template cloning with `55006` backoff, `synchronous_commit = off`, `DROP DATABASE ... WITH (FORCE)` fallback, named dev snapshots, and `reset_dirty_tables_pg` (`pg_stat_user_tables` + `TRUNCATE ... RESTART IDENTITY CASCADE`).
+  - Added `PgSnapshot` (`from_migrations_dir`, `named`, `chain`, `clone_db`, `worker_db`), `TestDatabase::reset_fast()`, and per-worker cloned Postgres DBs in `#[djangors_test::test(schema = ...)]` (`shared_test_db_for_schema`), plus fixed `TestDatabase::cleanup()`/`Drop` double-drop.
+- **CLI Additions (`djangors-cli`)**:
+  - Added `dj check-types [--watch] [-p <pkg>] [--all-targets] [--fast]` for sub-second crate-scoped typechecking.
+  - Added `dj db snapshot save|restore|list|drop|prune` for instant local PostgreSQL checkpoints, and added Postgres/typechecking tips to `dj doctor`.
+
 ## [1.3.0]
 
 Developer-experience and fast-testing release bringing O(1) transactional test rollback, schema-once test runners, FastAPI-style `TestClient` overrides, built-in interactive `/docs`, linear migration CI gates, and container-aware `dj test` parallelism.

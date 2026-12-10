@@ -234,8 +234,11 @@ async fn json_body(req: &Request) -> Result<serde_json::Value, DjangorsError> {
     })
 }
 
-fn parse_filter_value<M: Model>(field_name: &str, raw_val: &str) -> Option<Value> {
-    let meta = M::meta();
+fn parse_filter_value_meta(
+    meta: &'static djangors_orm::ModelMeta,
+    field_name: &str,
+    raw_val: &str,
+) -> Option<Value> {
     if let Some(field) = meta.fields.iter().find(|f| f.name == field_name) {
         match field.kind {
             FieldKind::Integer | FieldKind::BigInt => raw_val.parse::<i64>().ok().map(Value::I64),
@@ -281,6 +284,24 @@ fn parse_filter_value<M: Model>(field_name: &str, raw_val: &str) -> Option<Value
     } else {
         None
     }
+}
+
+fn parse_pk_param(params: &PathParams) -> Result<i64, DjangorsError> {
+    params
+        .get("pk")
+        .ok_or_else(|| DjangorsError::BadRequest("Missing primary key parameter".into()))?
+        .parse::<i64>()
+        .map_err(|_| DjangorsError::BadRequest("Invalid primary key".into()))
+}
+
+fn primary_key_field(
+    meta: &'static djangors_orm::ModelMeta,
+) -> Result<&'static str, DjangorsError> {
+    meta.fields
+        .iter()
+        .find(|f| f.primary_key)
+        .map(|f| f.name)
+        .ok_or_else(|| DjangorsError::Internal("Primary key field not found".into()))
 }
 
 /// Generic ViewSet controller for model `M`.
@@ -366,7 +387,7 @@ impl<M: Scoped> ScopedViewSet<M> {
         let mut qs = M::scope(&req, QuerySet::new())?;
         for &field in config.filterable_fields {
             if let Some(val_str) = req.query(field) {
-                if let Some(value) = parse_filter_value::<M>(field, val_str) {
+                if let Some(value) = parse_filter_value_meta(M::meta(), field, val_str) {
                     qs = qs
                         .filter(UnresolvedExpr::And(vec![UnresolvedCompare {
                             field,
@@ -420,8 +441,8 @@ impl<M: Scoped> ScopedViewSet<M> {
                 let raw_value = raw_value.ok_or_else(|| {
                     DjangorsError::BadRequest("Cursor is missing its ordering value".into())
                 })?;
-                let order_value =
-                    parse_filter_value::<M>(order_field, &raw_value).ok_or_else(|| {
+                let order_value = parse_filter_value_meta(M::meta(), order_field, &raw_value)
+                    .ok_or_else(|| {
                         DjangorsError::BadRequest("Cursor ordering value is invalid".into())
                     })?;
                 qs = qs
@@ -520,17 +541,8 @@ impl<M: Scoped> ScopedViewSet<M> {
     /// Retrieves a record only if it is in scope.
     pub async fn retrieve(req: Request, params: PathParams) -> Result<Response, DjangorsError> {
         let db = req.require_state::<djangors_db::Database>()?;
-        let pk = params
-            .get("pk")
-            .ok_or_else(|| DjangorsError::BadRequest("Missing primary key parameter".into()))?
-            .parse::<i64>()
-            .map_err(|_| DjangorsError::BadRequest("Invalid primary key".into()))?;
-        let field = M::meta()
-            .fields
-            .iter()
-            .find(|f| f.primary_key)
-            .ok_or_else(|| DjangorsError::Internal("Primary key field not found".into()))?
-            .name;
+        let pk = parse_pk_param(&params)?;
+        let field = primary_key_field(M::meta())?;
         let qs = M::scope(&req, QuerySet::new())?
             .filter(UnresolvedExpr::And(vec![UnresolvedCompare {
                 field,
@@ -644,17 +656,8 @@ impl<M: Scoped> ScopedViewSet<M> {
     /// Deletes a record only if it is in scope.
     pub async fn destroy(req: Request, params: PathParams) -> Result<Response, DjangorsError> {
         let db = req.require_state::<djangors_db::Database>()?;
-        let pk = params
-            .get("pk")
-            .ok_or_else(|| DjangorsError::BadRequest("Missing primary key parameter".into()))?
-            .parse::<i64>()
-            .map_err(|_| DjangorsError::BadRequest("Invalid primary key".into()))?;
-        let field = M::meta()
-            .fields
-            .iter()
-            .find(|f| f.primary_key)
-            .ok_or_else(|| DjangorsError::Internal("Primary key field not found".into()))?
-            .name;
+        let pk = parse_pk_param(&params)?;
+        let field = primary_key_field(M::meta())?;
         let scoped = M::scope(&req, QuerySet::new())?
             .filter(UnresolvedExpr::And(vec![UnresolvedCompare {
                 field,
@@ -720,7 +723,7 @@ where
         // 1. Parse ?field=value query params for allowlisted filterable_fields
         for &field in config.filterable_fields {
             if let Some(val_str) = req.query(field) {
-                if let Some(value) = parse_filter_value::<M>(field, val_str) {
+                if let Some(value) = parse_filter_value_meta(M::meta(), field, val_str) {
                     let cmp = UnresolvedExpr::And(vec![UnresolvedCompare { field, value }]);
                     qs = qs
                         .filter(cmp)
@@ -785,8 +788,8 @@ where
                 let raw_value = raw_value.ok_or_else(|| {
                     DjangorsError::BadRequest("Cursor is missing its ordering value".into())
                 })?;
-                let order_value =
-                    parse_filter_value::<M>(order_field, &raw_value).ok_or_else(|| {
+                let order_value = parse_filter_value_meta(M::meta(), order_field, &raw_value)
+                    .ok_or_else(|| {
                         DjangorsError::BadRequest("Cursor ordering value is invalid".into())
                     })?;
                 qs = qs
@@ -1090,6 +1093,69 @@ fn parse_page_param(query: &str) -> Option<i64> {
     None
 }
 
+struct ViewSetRouteHandlers {
+    list: Arc<dyn djangors_core::Handler>,
+    create: Arc<dyn djangors_core::Handler>,
+    retrieve: Arc<dyn djangors_core::Handler>,
+    update: Arc<dyn djangors_core::Handler>,
+    destroy: Arc<dyn djangors_core::Handler>,
+}
+
+fn guarded_dyn(
+    permission: Arc<dyn Permission>,
+    handler: Arc<dyn djangors_core::Handler>,
+) -> impl djangors_core::Handler {
+    move |req: Request, params: PathParams| {
+        let perm = permission.clone();
+        let handler = handler.clone();
+        async move {
+            if !perm.has_permission(&req).await {
+                return Err(DjangorsError::Unauthorized("not authenticated".to_string()));
+            }
+            handler.call(req, params).await
+        }
+    }
+}
+
+fn mount_viewset_handlers(
+    router: Router,
+    base_path: &str,
+    permission: Arc<dyn Permission>,
+    handlers: ViewSetRouteHandlers,
+) -> Router {
+    let clean_base = base_path.trim_end_matches('/');
+    let detail_path = format!("{clean_base}/{{pk:i64}}");
+    let list_create_path = if clean_base.is_empty() {
+        "/"
+    } else {
+        clean_base
+    };
+
+    router
+        .get(
+            list_create_path,
+            guarded_dyn(permission.clone(), handlers.list),
+        )
+        .post(
+            list_create_path,
+            guarded_dyn(permission.clone(), handlers.create),
+        )
+        .get(
+            &detail_path,
+            guarded_dyn(permission.clone(), handlers.retrieve),
+        )
+        .put(
+            &detail_path,
+            guarded_dyn(permission.clone(), handlers.update.clone()),
+        )
+        .route(
+            &detail_path,
+            hyper::http::Method::PATCH,
+            guarded_dyn(permission.clone(), handlers.update),
+        )
+        .delete(&detail_path, guarded_dyn(permission, handlers.destroy))
+}
+
 /// Mounts standard REST routes for model `M` onto `router` at `base_path`.
 ///
 /// Route layout:
@@ -1117,30 +1183,19 @@ pub fn scoped_viewset_routes<M>(router: Router, base_path: &str) -> Router
 where
     M: Scoped,
 {
-    let clean = base_path.trim_end_matches('/');
-    let detail = format!("{clean}/{{pk:i64}}");
-    let list = if clean.is_empty() { "/" } else { clean };
-    let permission = Arc::new(IsAuthenticated);
-    router
-        .get(list, guarded(permission.clone(), ScopedViewSet::<M>::list))
-        .post(
-            list,
-            guarded(permission.clone(), ScopedViewSet::<M>::create),
-        )
-        .get(
-            &detail,
-            guarded(permission.clone(), ScopedViewSet::<M>::retrieve),
-        )
-        .put(
-            &detail,
-            guarded(permission.clone(), ScopedViewSet::<M>::update),
-        )
-        .route(
-            &detail,
-            hyper::http::Method::PATCH,
-            guarded(permission.clone(), ScopedViewSet::<M>::update),
-        )
-        .delete(&detail, guarded(permission, ScopedViewSet::<M>::destroy))
+    let permission: Arc<dyn Permission> = Arc::new(IsAuthenticated);
+    mount_viewset_handlers(
+        router,
+        base_path,
+        permission,
+        ViewSetRouteHandlers {
+            list: Arc::new(ScopedViewSet::<M>::list),
+            create: Arc::new(ScopedViewSet::<M>::create),
+            retrieve: Arc::new(ScopedViewSet::<M>::retrieve),
+            update: Arc::new(ScopedViewSet::<M>::update),
+            destroy: Arc::new(ScopedViewSet::<M>::destroy),
+        },
+    )
 }
 
 /// Mounts standard REST routes with an explicit permission policy.
@@ -1196,54 +1251,23 @@ pub fn scoped_viewset_routes_with_config<M>(
 where
     M: Scoped,
 {
-    let clean_base = base_path.trim_end_matches('/');
-    let detail_path = format!("{clean_base}/{{pk:i64}}");
-    let list_create_path = if clean_base.is_empty() {
-        "/"
-    } else {
-        clean_base
-    };
-    let permission = Arc::new(IsAuthenticated);
+    let permission: Arc<dyn Permission> = Arc::new(IsAuthenticated);
     let list_config = Arc::new(config);
-
-    let list_permission = permission.clone();
-    let list_handler = {
-        let list_config = list_config.clone();
-        move |req: Request, params: PathParams| {
-            let perm = list_permission.clone();
-            let cfg = list_config.clone();
-            async move {
-                if !perm.has_permission(&req).await {
-                    return Err(DjangorsError::Unauthorized("not authenticated".to_string()));
-                }
-                ScopedViewSet::<M>::list_with_config(req, params, &cfg).await
-            }
-        }
-    };
-
-    router
-        .get(list_create_path, list_handler)
-        .post(
-            list_create_path,
-            guarded(permission.clone(), ScopedViewSet::<M>::create),
-        )
-        .get(
-            &detail_path,
-            guarded(permission.clone(), ScopedViewSet::<M>::retrieve),
-        )
-        .put(
-            &detail_path,
-            guarded(permission.clone(), ScopedViewSet::<M>::update),
-        )
-        .route(
-            &detail_path,
-            hyper::http::Method::PATCH,
-            guarded(permission.clone(), ScopedViewSet::<M>::update),
-        )
-        .delete(
-            &detail_path,
-            guarded(permission, ScopedViewSet::<M>::destroy),
-        )
+    mount_viewset_handlers(
+        router,
+        base_path,
+        permission,
+        ViewSetRouteHandlers {
+            list: Arc::new(move |req: Request, params: PathParams| {
+                let cfg = list_config.clone();
+                async move { ScopedViewSet::<M>::list_with_config(req, params, &cfg).await }
+            }),
+            create: Arc::new(ScopedViewSet::<M>::create),
+            retrieve: Arc::new(ScopedViewSet::<M>::retrieve),
+            update: Arc::new(ScopedViewSet::<M>::update),
+            destroy: Arc::new(ScopedViewSet::<M>::destroy),
+        },
+    )
 }
 
 /// Mounts standard REST routes with custom configuration and an explicit permission policy.
@@ -1257,49 +1281,23 @@ where
     M: Model + FromRow + Send + Sync + 'static,
     P: Permission,
 {
-    let clean_base = base_path.trim_end_matches('/');
-    let detail_path = format!("{clean_base}/{{pk:i64}}");
-    let list_create_path = if clean_base.is_empty() {
-        "/"
-    } else {
-        clean_base
-    };
-    let permission = Arc::new(permission);
+    let permission: Arc<dyn Permission> = Arc::new(permission);
     let config = Arc::new(config);
-
-    let list_permission = permission.clone();
-    let list_config = config.clone();
-    let list_handler = move |req: Request, params: PathParams| {
-        let perm = list_permission.clone();
-        let cfg = list_config.clone();
-        async move {
-            if !perm.has_permission(&req).await {
-                return Err(DjangorsError::Unauthorized("not authenticated".to_string()));
-            }
-            ViewSet::<M>::list_with_config(req, params, &cfg).await
-        }
-    };
-
-    router
-        .get(list_create_path, list_handler)
-        .post(
-            list_create_path,
-            guarded(permission.clone(), ViewSet::<M>::create),
-        )
-        .get(
-            &detail_path,
-            guarded(permission.clone(), ViewSet::<M>::retrieve),
-        )
-        .put(
-            &detail_path,
-            guarded(permission.clone(), ViewSet::<M>::update),
-        )
-        .route(
-            &detail_path,
-            hyper::http::Method::PATCH,
-            guarded(permission.clone(), ViewSet::<M>::update),
-        )
-        .delete(&detail_path, guarded(permission, ViewSet::<M>::destroy))
+    mount_viewset_handlers(
+        router,
+        base_path,
+        permission,
+        ViewSetRouteHandlers {
+            list: Arc::new(move |req: Request, params: PathParams| {
+                let cfg = config.clone();
+                async move { ViewSet::<M>::list_with_config(req, params, &cfg).await }
+            }),
+            create: Arc::new(ViewSet::<M>::create),
+            retrieve: Arc::new(ViewSet::<M>::retrieve),
+            update: Arc::new(ViewSet::<M>::update),
+            destroy: Arc::new(ViewSet::<M>::destroy),
+        },
+    )
 }
 
 /// Mounts standard REST routes with a full [`ViewSetOptions`] — field
@@ -1321,43 +1319,29 @@ where
     M: Model + FromRow + Send + Sync + 'static,
     P: Permission,
 {
-    let clean_base = base_path.trim_end_matches('/');
-    let detail_path = format!("{clean_base}/{{pk:i64}}");
-    let list_create_path = if clean_base.is_empty() {
-        "/"
-    } else {
-        clean_base
-    };
-    let permission = Arc::new(permission);
+    let permission: Arc<dyn Permission> = Arc::new(permission);
     let options = Arc::new(options);
 
-    /// Wraps one options-aware handler with its permission check.
-    macro_rules! handler {
+    macro_rules! opt_handler {
         ($method:ident) => {{
-            let perm = permission.clone();
             let opts = options.clone();
-            move |req: Request, params: PathParams| {
-                let perm = perm.clone();
+            Arc::new(move |req: Request, params: PathParams| {
                 let opts = opts.clone();
-                async move {
-                    if !perm.has_permission(&req).await {
-                        return Err(DjangorsError::Unauthorized("not authenticated".to_string()));
-                    }
-                    ViewSet::<M>::$method(req, params, &opts).await
-                }
-            }
+                async move { ViewSet::<M>::$method(req, params, &opts).await }
+            })
         }};
     }
 
-    router
-        .get(list_create_path, handler!(list_with_options))
-        .post(list_create_path, handler!(create_with_options))
-        .get(&detail_path, handler!(retrieve_with_options))
-        .put(&detail_path, handler!(update_with_options))
-        .route(
-            &detail_path,
-            hyper::http::Method::PATCH,
-            handler!(update_with_options),
-        )
-        .delete(&detail_path, guarded(permission, ViewSet::<M>::destroy))
+    mount_viewset_handlers(
+        router,
+        base_path,
+        permission,
+        ViewSetRouteHandlers {
+            list: opt_handler!(list_with_options),
+            create: opt_handler!(create_with_options),
+            retrieve: opt_handler!(retrieve_with_options),
+            update: opt_handler!(update_with_options),
+            destroy: Arc::new(ViewSet::<M>::destroy),
+        },
+    )
 }

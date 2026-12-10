@@ -8,6 +8,19 @@ use crate::error::OrmError;
 use crate::expr::Value;
 use crate::signals::{ModelSignal, ModelSignalPayload};
 use djangors_db::{BindValue, Database, DbRow};
+use std::future::Future;
+use std::pin::Pin;
+
+/// Pinned boxed future returned by non-async `#[derive(Model)]` persistence methods.
+///
+/// Returning a concrete boxed trait object from a single runtime helper eliminates
+/// per-model `async fn` state machines during typechecking and borrow-checking.
+pub type ModelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OrmError>> + Send + 'a>>;
+
+/// Returns an immediately-ready error [`ModelFuture`] without allocating an async state machine.
+pub fn ready_err<'a, T: Send + 'a>(err: OrmError) -> ModelFuture<'a, T> {
+    Box::pin(std::future::ready(Err(err)))
+}
 
 /// Executes a `#[derive(Model)]` `INSERT` and invalidates the table query cache.
 pub async fn insert_model(
@@ -165,4 +178,154 @@ pub async fn restore_model(
         );
         Ok(db.conn().fetch_one(&select_sql, &[pk_value]).await?)
     }
+}
+
+/// Boxed `save` runtime helper invoked by `#[derive(Model)]` generated methods.
+#[allow(clippy::too_many_arguments)]
+pub fn save_model_boxed<'a, T: Send + 'static>(
+    table_name: &'static str,
+    save_cols: &'static [&'static str],
+    bind_values: Vec<BindValue>,
+    db: &'a Database,
+    pre_save: &'static ModelSignal<ModelSignalPayload>,
+    post_save: &'static ModelSignal<ModelSignalPayload>,
+    pre_values: ModelSignalPayload,
+    from_row: fn(&DbRow) -> Result<T, OrmError>,
+    field_values: fn(&T) -> ModelSignalPayload,
+) -> ModelFuture<'a, T> {
+    Box::pin(async move {
+        let row = insert_model(
+            table_name,
+            save_cols,
+            &bind_values,
+            db,
+            pre_save,
+            pre_values,
+        )
+        .await?;
+        let saved = from_row(&row)?;
+        post_save.send(field_values(&saved)).await;
+        Ok(saved)
+    })
+}
+
+/// Boxed `update` runtime helper invoked by `#[derive(Model)]` generated methods.
+#[allow(clippy::too_many_arguments)]
+pub fn update_model_boxed<'a>(
+    table_name: &'static str,
+    model_name: &'static str,
+    update_cols: &'static [&'static str],
+    pk_col: &'static str,
+    bind_values: Vec<BindValue>,
+    db: &'a Database,
+    pre_save: &'static ModelSignal<ModelSignalPayload>,
+    post_save: &'static ModelSignal<ModelSignalPayload>,
+    values: ModelSignalPayload,
+) -> ModelFuture<'a, ()> {
+    Box::pin(async move {
+        update_model(
+            table_name,
+            model_name,
+            update_cols,
+            pk_col,
+            &bind_values,
+            db,
+            pre_save,
+            post_save,
+            values,
+        )
+        .await
+    })
+}
+
+/// Boxed hard `delete` runtime helper invoked by `#[derive(Model)]` generated methods.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_model_hard_boxed<'a>(
+    table_name: &'static str,
+    model_name: &'static str,
+    pk_col: &'static str,
+    pk_value: BindValue,
+    db: &'a Database,
+    pre_delete: &'static ModelSignal<ModelSignalPayload>,
+    post_delete: &'static ModelSignal<ModelSignalPayload>,
+    values: ModelSignalPayload,
+) -> ModelFuture<'a, ()> {
+    Box::pin(async move {
+        delete_model_hard(
+            table_name,
+            model_name,
+            pk_col,
+            pk_value,
+            db,
+            pre_delete,
+            post_delete,
+            values,
+        )
+        .await
+    })
+}
+
+/// Boxed soft `delete` runtime helper invoked by `#[derive(Model)]` generated methods.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_model_soft_boxed<'a>(
+    table_name: &'static str,
+    model_name: &'static str,
+    deleted_col: &'static str,
+    pk_col: &'static str,
+    pk_value: BindValue,
+    db: &'a Database,
+    pre_delete: &'static ModelSignal<ModelSignalPayload>,
+    post_delete: &'static ModelSignal<ModelSignalPayload>,
+    values: ModelSignalPayload,
+) -> ModelFuture<'a, ()> {
+    Box::pin(async move {
+        delete_model_soft(
+            table_name,
+            model_name,
+            deleted_col,
+            pk_col,
+            pk_value,
+            db,
+            pre_delete,
+            post_delete,
+            values,
+        )
+        .await
+    })
+}
+
+/// Boxed `restore` runtime helper invoked by `#[derive(Model)]` generated methods.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_model_boxed<'a, T: 'a>(
+    table_name: &'static str,
+    model_name: &'static str,
+    deleted_col: &'static str,
+    pk_col: &'static str,
+    pk_value: BindValue,
+    db: &'a Database,
+    pre_save: &'static ModelSignal<ModelSignalPayload>,
+    post_save: &'static ModelSignal<ModelSignalPayload>,
+    pre_values: ModelSignalPayload,
+    from_row: fn(&DbRow) -> Result<T, OrmError>,
+    field_values: fn(&T) -> ModelSignalPayload,
+) -> ModelFuture<'a, ()> {
+    Box::pin(async move {
+        let row = restore_model(
+            table_name,
+            model_name,
+            deleted_col,
+            pk_col,
+            pk_value,
+            db,
+            pre_save,
+            pre_values,
+        )
+        .await?;
+        let post_payload = {
+            let restored = from_row(&row)?;
+            field_values(&restored)
+        };
+        post_save.send(post_payload).await;
+        Ok(())
+    })
 }

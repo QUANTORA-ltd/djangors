@@ -1,6 +1,7 @@
 //! Model serialization for REST endpoints.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use djangors_orm::expr::Value;
 use djangors_orm::meta::{FieldKind, Model};

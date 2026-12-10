@@ -1623,3 +1623,45 @@ fn test_makemigrations_check_linear_and_new_ci_scaffolding() {
     std::env::set_current_dir(old).unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_check_types_helpers_and_doctor_tips() {
+    let root = std::env::temp_dir().join(format!("dj_test_check_types_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pkg_src = root.join("apps/billing/src");
+    std::fs::create_dir_all(&pkg_src).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"apps/billing\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("apps/billing/Cargo.toml"),
+        "[package]\nname = \"app-billing\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let changed_file = pkg_src.join("models.rs");
+    std::fs::write(&changed_file, "// models").unwrap();
+
+    let owner = find_owning_workspace_package(&changed_file, &root);
+    assert_eq!(owner.as_deref(), Some("app-billing"));
+
+    let tc = FastDevToolchain::default();
+    let cmd = build_check_types_command(&["app-billing".to_string()], true, true, &tc);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.contains(&"check".to_string()));
+    assert!(args.contains(&"-p".to_string()));
+    assert!(args.contains(&"app-billing".to_string()));
+    assert!(args.contains(&"--all-targets".to_string()));
+
+    let report = format_doctor_report(&tc, None);
+    assert!(report.contains("#[djangors(lean)]"));
+    assert!(report.contains("dj check-types --watch"));
+    assert!(report.contains("dj db snapshot"));
+    assert!(report.contains("tmpfs"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

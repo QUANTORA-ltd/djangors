@@ -4190,4 +4190,57 @@ mod v1_orm_parity_tests {
         assert_eq!(fts_hits.len(), 1);
         assert_eq!(fts_hits[0].id, d2.id);
     }
+
+    #[derive(Model, Debug, Clone, PartialEq)]
+    #[djangors(app = "lean_test", table_name = "lean_items", lean, soft_delete)]
+    pub struct LeanItem {
+        #[djangors(primary_key, auto)]
+        pub id: i64,
+        pub title: String,
+        #[djangors(nullable)]
+        pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_lean_model_crud_json_and_soft_delete() {
+        let cfg = djangors_db::DatabaseConfig::new("sqlite::memory:".to_string())
+            .max_connections(1)
+            .min_connections(1);
+        let db = djangors_db::Database::connect(&cfg).await.unwrap();
+        db.conn()
+            .execute(
+                "CREATE TABLE lean_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, deleted_at TEXT)",
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let item = LeanItem {
+            id: 0,
+            title: "fast typecheck".to_string(),
+            deleted_at: None,
+        }
+        .save(&db)
+        .await
+        .unwrap();
+        assert!(item.id > 0);
+        assert_eq!(LeanItem::meta().table_name, "lean_items");
+
+        let mut json_buf = Vec::new();
+        item.write_json(&mut json_buf);
+        let json_str = String::from_utf8(json_buf).unwrap();
+        assert!(json_str.contains("\"title\":\"fast typecheck\""));
+
+        let mut updated = item.clone();
+        updated.title = "updated".to_string();
+        updated.update(&db).await.unwrap();
+
+        updated.delete(&db).await.unwrap();
+        assert_eq!(LeanItem::objects().count(&db).await.unwrap(), 0);
+        updated.restore(&db).await.unwrap();
+        assert_eq!(LeanItem::objects().count(&db).await.unwrap(), 1);
+        updated.force_delete(&db).await.unwrap();
+        assert_eq!(LeanItem::objects().count(&db).await.unwrap(), 0);
+    }
 }
