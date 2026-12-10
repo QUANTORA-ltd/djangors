@@ -373,8 +373,20 @@ async fn main() {
             watch,
             all_targets,
             fast,
+            clippy,
+            changed,
+            parallel_frontend,
         } => {
-            if let Err(e) = commands::check_types(&package, watch, all_targets, fast) {
+            let opts = commands::CheckTypesOptions {
+                packages: package,
+                watch,
+                all_targets,
+                fast,
+                clippy,
+                changed,
+                parallel_frontend,
+            };
+            if let Err(e) = commands::check_types_with_options(&opts) {
                 eprintln!("[dj check-types] error: {e}");
                 std::process::exit(1);
             }

@@ -1,6 +1,10 @@
 [alias]
 # Fast single-target lib check (skips codegen, linking, and test harnesses).
 cf = "check --lib"
+# Fast inner-loop clippy (lints only your crates' libs & bins, skipping dependency lints and test harnesses).
+cl = "clippy --no-deps --lib --bins -- -D warnings"
+# Full workspace clippy across all targets without re-linting dependencies.
+cl-all = "clippy --no-deps --workspace --exclude djangors-auth --exclude doc-code-check --all-targets -- -D warnings -A clippy::double_must_use"
 # Fast parallel SQLite test suite (when DATABASE_URL is unset, TestBackend defaults to SQLite).
 t = "nextest run --profile sqlite --workspace --exclude doc-code-check"
 # Instant inner-loop suite (~4s warm across 747 tests; skips Postgres-only crates and nested-cargo tests).

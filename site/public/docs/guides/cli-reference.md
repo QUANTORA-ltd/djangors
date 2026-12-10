@@ -70,7 +70,7 @@ binary with `DJANGORS_RUN_COMMAND=<my-command>`, matching functions annotated wi
 ## Fast Testing, Linear Migrations & CI Scaffolding
 
 - **`dj test [--workers <N>] [--sqlite | --postgres] [--fast] [--no-nextest] [--junit <path>] [ARGS...]`**: Auto-detects `cargo-nextest` (falling back to `cargo test`) and Linux container cgroup CPU limits so CI containers do not over-spawn workers. `--fast` enables `target/fast-dev`, `wild`/`mold`, Cranelift, and `fast-dev` dynamic linking.
-- **`dj check-types [-p <crate>] [--watch] [--all-targets] [--fast]`**: Runs crate-scoped `cargo check --message-format=short`; with `--watch`, checks only the workspace crate owning the edited `.rs` file.
+- **`dj check-types [-p <crate>] [--watch] [--all-targets] [--fast] [--clippy] [--changed] [--parallel-frontend]`**: Runs crate-scoped `cargo check --message-format=short` (or `cargo clippy --no-deps -- -D warnings` with `--clippy`). `--changed` scopes to crates modified in `git status`, `--watch` checks only the owning crate on each save, and `--parallel-frontend` uses `+nightly` with `-Z threads=0`.
 - **`dj db snapshot save|restore|list|drop|prune`**: Instant local PostgreSQL database checkpoints via `CREATE DATABASE ... TEMPLATE` (`STRATEGY = FILE_COPY`) and `DROP DATABASE ... WITH (FORCE)`.
 - **`dj makemigrations --check-linear`**: Fails with diagnostics if `migrations/` has duplicate numeric prefixes, missing `-- dependencies:`, or more than one terminal head.
 - **`dj new <name> [--starter minimal|api|htmx|inertia|saas] [--ci circleci|github]`**: Scaffolds `.config/nextest.toml` for every project and optional `.circleci/config.yml` or `.github/workflows/ci.yml` workflows.

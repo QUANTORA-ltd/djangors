@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-bbe89dd6.js";
+            window.path_to_searchindex_js = "../searchindex-f1197907.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -418,6 +418,13 @@ let service = MiddlewareStack::new(Router::new(), true)
 <li><strong><code>const</code> <code>ModelMeta</code> &amp; signals</strong>: <code>#[derive(Model)]</code> emits <code>static META</code> and <code>static SIGNAL</code> directly via <code>const fn</code> with zero <code>OnceLock</code> closures and zero per-model <code>async fn</code> state machines.</li>
 <li><strong><code>#[djangors(test_only)]</code></strong> on <code>#[derive(Factory)]</code> gates the generated <code>&lt;Model&gt;Factory</code> builder behind <code>#[cfg(test)]</code> so normal <code>cargo check</code> skips factory codegen.</li>
 <li><strong><code>dj check-types --watch [--fast]</code></strong>: Watches <code>.rs</code> changes and runs <code>cargo check --message-format=short -p &lt;owning-crate&gt;</code> for sub-second crate-scoped typechecks.</li>
+</ul>
+<h3 id="5-fast-cargo-clippy---all-targets--parallel-ci-linting"><a class="header" href="#5-fast-cargo-clippy---all-targets--parallel-ci-linting">5. Fast <code>cargo clippy --all-targets</code> &amp; Parallel CI Linting</a></h3>
+<ul>
+<li><strong>Always pass <code>--no-deps</code></strong>: Use <code>cargo cl</code> (<code>clippy --no-deps --lib --bins -- -D warnings</code>) in your inner loop and <code>cargo cl-all</code> (<code>--no-deps --all-targets</code>) for full workspace lints without re-linting dependencies.</li>
+<li><strong>Targeted Clippy</strong>: Run <code>dj check-types --clippy --changed</code> (lints only workspace crates modified in <code>git status</code>), <code>dj check-types --clippy --watch</code>, or add <code>--parallel-frontend</code> (<code>+nightly</code> with <code>RUSTFLAGS="-Z threads=0"</code> in <code>target/fast-check-nightly</code>).</li>
+<li><strong>Keep <code>rust-analyzer</code> out of <code>target/</code></strong>: Set <code>rust-analyzer.cargo.targetDir = "target/ra"</code> in your editor so background IDE checks never lock <code>target/</code> or thrash Clippy’s incremental cache.</li>
+<li><strong>Consolidate integration test binaries &amp; unify app features</strong>: Group multiple <code>tests/*.rs</code> files into a single <code>tests/integration/main.rs</code> binary (fewer <code>clippy-driver</code> invocations), use <code>cargo-hakari</code> (<code>workspace-hack</code>) in multi-crate app workspaces, and run <code>lint</code> (<code>cargo fmt</code> + <code>cargo clippy --no-deps --all-targets</code>) in a parallel CI job.</li>
 </ul>
 <blockquote>
 <p><strong>Tip:</strong> See <a href="deployment.html#keeping-binaries-and-target-small">Deployment</a> for production Docker multi-stage builds and <code>dj check --deploy</code>.</p>

@@ -1467,6 +1467,7 @@ fast-dev = ["djangors/dynamic_linking"]
     let tc = FastDevToolchain {
         dylib_feature: Some("fast-dev".to_string()),
         linker: Some("wild"),
+        has_nightly: false,
         has_cranelift: false,
         has_sccache: false,
     };
@@ -1499,6 +1500,7 @@ fn test_format_doctor_report_flags_full_tokio() {
     let tc = FastDevToolchain {
         dylib_feature: None,
         linker: Some("mold"),
+        has_nightly: true,
         has_cranelift: true,
         has_sccache: true,
     };
@@ -1521,6 +1523,7 @@ fn test_parse_cgroup_v2_and_build_test_command() {
     let tc = FastDevToolchain {
         dylib_feature: Some("fast-dev".to_string()),
         linker: Some("wild"),
+        has_nightly: false,
         has_cranelift: false,
         has_sccache: false,
     };
@@ -1588,6 +1591,9 @@ fn test_makemigrations_check_linear_and_new_ci_scaffolding() {
     .unwrap();
     assert!(api_proj.join(".config/nextest.toml").is_file());
     assert!(api_proj.join(".circleci/config.yml").is_file());
+    let circleci_cfg = std::fs::read_to_string(api_proj.join(".circleci/config.yml")).unwrap();
+    assert!(circleci_cfg.contains("lint:"));
+    assert!(circleci_cfg.contains("cargo clippy --no-deps --all-targets"));
     let main_rs = std::fs::read_to_string(api_proj.join("src/main.rs")).unwrap();
     assert!(main_rs.contains("mount_on("));
     assert!(main_rs.contains("\"/docs\""));
@@ -1600,6 +1606,9 @@ fn test_makemigrations_check_linear_and_new_ci_scaffolding() {
     )
     .unwrap();
     assert!(gh_proj.join(".github/workflows/ci.yml").is_file());
+    let gh_cfg = std::fs::read_to_string(gh_proj.join(".github/workflows/ci.yml")).unwrap();
+    assert!(gh_cfg.contains("lint:"));
+    assert!(gh_cfg.contains("cargo clippy --no-deps --all-targets"));
 
     // Verify makemigrations --check-linear passes on linear migrations and fails on duplicate prefix.
     std::fs::create_dir_all(gh_proj.join("migrations")).unwrap();
@@ -1647,7 +1656,13 @@ fn test_check_types_helpers_and_doctor_tips() {
     assert_eq!(owner.as_deref(), Some("app-billing"));
 
     let tc = FastDevToolchain::default();
-    let cmd = build_check_types_command(&["app-billing".to_string()], true, true, &tc);
+    let opts = CheckTypesOptions {
+        packages: vec!["app-billing".to_string()],
+        all_targets: true,
+        fast: true,
+        ..Default::default()
+    };
+    let cmd = build_check_types_command(&opts, &opts.packages, &tc);
     let args: Vec<String> = cmd
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -1657,9 +1672,42 @@ fn test_check_types_helpers_and_doctor_tips() {
     assert!(args.contains(&"app-billing".to_string()));
     assert!(args.contains(&"--all-targets".to_string()));
 
+    let clippy_opts = CheckTypesOptions {
+        packages: vec!["app-billing".to_string()],
+        all_targets: true,
+        clippy: true,
+        parallel_frontend: true,
+        ..Default::default()
+    };
+    let clippy_cmd = build_check_types_command(&clippy_opts, &clippy_opts.packages, &tc);
+    let clippy_args: Vec<String> = clippy_cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(clippy_args.first().map(String::as_str), Some("+nightly"));
+    assert!(clippy_args.contains(&"clippy".to_string()));
+    assert!(clippy_args.contains(&"--no-deps".to_string()));
+    assert!(clippy_args.contains(&"-D".to_string()));
+    assert!(clippy_args.contains(&"warnings".to_string()));
+
+    let parsed = parse_git_status_paths(
+        " M crates/djangors-cli/src/main.rs\nR  old.rs -> crates/djangors-db/src/new.rs\n?? \"README.md\"\n",
+    );
+    assert_eq!(
+        parsed,
+        vec![
+            PathBuf::from("crates/djangors-cli/src/main.rs"),
+            PathBuf::from("crates/djangors-db/src/new.rs"),
+            PathBuf::from("README.md"),
+        ]
+    );
+
     let report = format_doctor_report(&tc, None);
     assert!(report.contains("#[djangors(lean)]"));
     assert!(report.contains("dj check-types --watch"));
+    assert!(report.contains("--no-deps"));
+    assert!(report.contains("rust-analyzer.cargo.targetDir"));
+    assert!(report.contains("cargo-hakari"));
     assert!(report.contains("dj db snapshot"));
     assert!(report.contains("tmpfs"));
 

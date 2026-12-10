@@ -5,6 +5,13 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added & Changed
+
+- **Fast Clippy & Parallel CI Linting (`.cargo/config.toml`, `.circleci/config.yml`, `djangors-cli`)**:
+  - Added `cargo cl` (`clippy --no-deps --lib --bins -- -D warnings`) and `cargo cl-all` aliases in `.cargo/config.toml`.
+  - Split `.circleci/config.yml` and `dj new --ci circleci|github` templates so formatting and `cargo clippy --no-deps --all-targets -- -D warnings` run in a parallel `lint` job alongside `test`.
+  - Extended `dj check-types` with `--clippy`, `--changed` (auto-scopes to modified workspace crates via `git status`), and `--parallel-frontend` (`+nightly` `-Z threads=0` in `target/fast-check-nightly`), and added Clippy/IDE/workspace-layout tips to `dj doctor`.
+
 ## [1.4.0]
 
 Macro/framework typechecking speedups and content-addressed PostgreSQL snapshot templates for zero-migration warm test runs.

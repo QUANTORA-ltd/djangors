@@ -414,6 +414,31 @@ path = "junit.xml"
                 let circleci_yml = r#"version: 2.1
 
 jobs:
+  lint:
+    docker:
+      - image: cimg/rust:1.96
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Install rustfmt & clippy
+          command: rustup component add rustfmt clippy
+      - restore_cache:
+          keys:
+            - cargo-lint-v1-{{ checksum "Cargo.lock" }}
+            - cargo-lint-v1-
+      - run:
+          name: Check formatting
+          command: cargo fmt --all -- --check
+      - run:
+          name: Clippy (no-deps, deny warnings)
+          command: cargo clippy --no-deps --all-targets -- -D warnings
+      - save_cache:
+          key: cargo-lint-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - target
+
   test:
     docker:
       - image: cimg/rust:1.96
@@ -448,6 +473,7 @@ jobs:
 workflows:
   ci:
     jobs:
+      - lint
       - test
 "#;
                 std::fs::write(target_dir.join(".circleci/config.yml"), circleci_yml)
@@ -464,6 +490,19 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (no-deps, deny warnings)
+        run: cargo clippy --no-deps --all-targets -- -D warnings
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -791,6 +830,7 @@ pub(crate) fn classify_changed_path(path: &Path) -> Option<ChangeKind> {
 pub(crate) struct FastDevToolchain {
     pub dylib_feature: Option<String>,
     pub linker: Option<&'static str>,
+    pub has_nightly: bool,
     pub has_cranelift: bool,
     pub has_sccache: bool,
 }
@@ -828,20 +868,21 @@ fn command_exists(bin: &str) -> bool {
     })
 }
 
-fn detect_nightly_cranelift() -> bool {
+fn detect_nightly_and_cranelift() -> (bool, bool) {
     let Ok(out) = std::process::Command::new("rustup")
         .args(["component", "list", "--toolchain", "nightly", "--installed"])
         .output()
     else {
-        return false;
+        return (false, false);
     };
     if !out.status.success() {
-        return false;
+        return (false, false);
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
+    let has_cranelift = stdout
         .lines()
-        .any(|line| line.trim().starts_with("rustc-codegen-cranelift"))
+        .any(|line| line.trim().starts_with("rustc-codegen-cranelift"));
+    (true, has_cranelift)
 }
 
 pub(crate) fn detect_fast_dev_toolchain(manifest_toml: &str) -> FastDevToolchain {
@@ -852,10 +893,12 @@ pub(crate) fn detect_fast_dev_toolchain(manifest_toml: &str) -> FastDevToolchain
     } else {
         None
     };
+    let (has_nightly, has_cranelift) = detect_nightly_and_cranelift();
     FastDevToolchain {
         dylib_feature: manifest_fast_dev_feature(manifest_toml),
         linker,
-        has_cranelift: detect_nightly_cranelift(),
+        has_nightly,
+        has_cranelift,
         has_sccache: command_exists("sccache"),
     }
 }
@@ -1203,7 +1246,23 @@ pub(crate) fn format_doctor_report(
     lines.push("PostgreSQL & Typechecking Tips:".to_string());
     lines.push("  TIP:  mark API-only models with `#[djangors(lean)]` to skip Form + per-field JSON codegen".to_string());
     lines.push(
-        "  TIP:  run `dj check-types --watch` for ~200ms crate-scoped typechecks on save"
+        "  TIP:  run `dj check-types --watch` or `dj check-types --clippy --changed` for sub-second checks"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  always pass `--no-deps` to `cargo clippy --all-targets` (`cargo cl` / `cargo cl-all`)"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  set `rust-analyzer.cargo.targetDir = \"target/ra\"` so IDE checks never lock `target/`"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  consolidate multiple `tests/*.rs` files into one `tests/integration/main.rs` crate"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  in multi-crate app workspaces, use `cargo-hakari` (`workspace-hack`) to unify features"
             .to_string(),
     );
     lines.push(
@@ -2398,12 +2457,7 @@ pub fn test_with_options(opts: &TestRunOptions) -> Result<(), String> {
     let toolchain = if opts.fast {
         detect_fast_dev_toolchain(&manifest_toml)
     } else {
-        FastDevToolchain {
-            dylib_feature: None,
-            linker: None,
-            has_cranelift: false,
-            has_sccache: false,
-        }
+        FastDevToolchain::default()
     };
     let has_nextest = !opts.no_nextest
         && std::process::Command::new("cargo")
@@ -3697,56 +3751,163 @@ pub(crate) fn find_owning_workspace_package(
     None
 }
 
-/// Builds a `cargo check` command for `dj check-types`.
+/// Options for [`check_types_with_options`] (`dj check-types`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckTypesOptions {
+    /// Explicit workspace package(s) to check (`-p <pkg>`).
+    pub packages: Vec<String>,
+    /// Watch Rust files and check only the owning workspace crate on each save.
+    pub watch: bool,
+    /// Include tests, examples, and benches (`--all-targets`).
+    pub all_targets: bool,
+    /// Use `target/fast-dev` and `sccache` (and parallel nightly frontend if installed).
+    pub fast: bool,
+    /// Run `cargo clippy --no-deps -- -D warnings` instead of `cargo check`.
+    pub clippy: bool,
+    /// Automatically scope `-p <pkg>` to workspace crates with modified files (`git status`).
+    pub changed: bool,
+    /// Force `+nightly` with `RUSTFLAGS="-Z threads=0"` in `target/fast-check-nightly`.
+    pub parallel_frontend: bool,
+}
+
+/// Extracts modified/untracked file paths from `git status --porcelain` output.
+pub(crate) fn parse_git_status_paths(porcelain: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in porcelain.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let raw = line[3..].trim();
+        let target = raw
+            .rsplit_once(" -> ")
+            .map(|(_, new)| new.trim())
+            .unwrap_or(raw);
+        let unquoted = target.trim_matches('"');
+        if !unquoted.is_empty() {
+            paths.push(PathBuf::from(unquoted));
+        }
+    }
+    paths
+}
+
+fn changed_workspace_packages(workspace_root: &Path) -> Option<Vec<String>> {
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(workspace_root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut pkgs = Vec::new();
+    for rel in parse_git_status_paths(&stdout) {
+        let abs = workspace_root.join(rel);
+        if let Some(pkg) = find_owning_workspace_package(&abs, workspace_root) {
+            if !pkgs.contains(&pkg) {
+                pkgs.push(pkg);
+            }
+        }
+    }
+    pkgs.sort();
+    Some(pkgs)
+}
+
+/// Builds a `cargo check` or `cargo clippy --no-deps` command for `dj check-types`.
 pub(crate) fn build_check_types_command(
+    opts: &CheckTypesOptions,
     packages: &[String],
-    all_targets: bool,
-    fast: bool,
     toolchain: &FastDevToolchain,
 ) -> std::process::Command {
+    let use_parallel_nightly = opts.parallel_frontend || (opts.fast && toolchain.has_nightly);
     let mut cmd = std::process::Command::new("cargo");
-    cmd.args(["check", "--message-format=short"]);
+    if use_parallel_nightly {
+        cmd.arg("+nightly");
+        cmd.env("RUSTFLAGS", "-Z threads=0");
+        cmd.env("CARGO_TARGET_DIR", "target/fast-check-nightly");
+    } else if opts.fast {
+        cmd.env("CARGO_TARGET_DIR", "target/fast-dev");
+    }
+
+    if opts.clippy {
+        cmd.args(["clippy", "--no-deps", "--message-format=short"]);
+    } else {
+        cmd.args(["check", "--message-format=short"]);
+    }
+
     for pkg in packages {
         cmd.args(["-p", pkg]);
     }
-    if all_targets {
+    if opts.all_targets {
         cmd.arg("--all-targets");
     }
-    if fast {
-        cmd.env("CARGO_TARGET_DIR", "target/fast-dev");
-        if toolchain.has_sccache {
-            cmd.env("RUSTC_WRAPPER", "sccache");
-        }
+    if opts.clippy {
+        cmd.args(["--", "-D", "warnings"]);
+    }
+    if (opts.fast || use_parallel_nightly) && toolchain.has_sccache {
+        cmd.env("RUSTC_WRAPPER", "sccache");
     }
     cmd
 }
 
 /// Runs fast crate-scoped `cargo check` (`dj check-types`), with optional `--watch` mode.
+#[allow(dead_code)]
 pub fn check_types(
     packages: &[String],
     watch: bool,
     all_targets: bool,
     fast: bool,
 ) -> Result<(), String> {
+    let opts = CheckTypesOptions {
+        packages: packages.to_vec(),
+        watch,
+        all_targets,
+        fast,
+        ..Default::default()
+    };
+    check_types_with_options(&opts)
+}
+
+/// Runs fast crate-scoped typechecking or Clippy linting (`dj check-types`) with full options.
+pub fn check_types_with_options(opts: &CheckTypesOptions) -> Result<(), String> {
     let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
     let toolchain = detect_fast_dev_toolchain(&manifest);
+    let workspace_root =
+        std::env::current_dir().map_err(|e| format!("failed to resolve current directory: {e}"))?;
+
+    let initial_packages = if opts.changed && opts.packages.is_empty() && !opts.watch {
+        match changed_workspace_packages(&workspace_root) {
+            Some(pkgs) if pkgs.is_empty() => {
+                println!("[dj check-types] no changed workspace crates detected");
+                return Ok(());
+            }
+            Some(pkgs) => pkgs,
+            None => Vec::new(),
+        }
+    } else {
+        opts.packages.clone()
+    };
 
     let run_check = |pkgs: &[String]| -> Result<(), String> {
-        let mut cmd = build_check_types_command(pkgs, all_targets, fast, &toolchain);
+        let mut cmd = build_check_types_command(opts, pkgs, &toolchain);
         let status = cmd
             .status()
-            .map_err(|e| format!("failed to execute cargo check: {e}"))?;
+            .map_err(|e| format!("failed to execute cargo: {e}"))?;
         if !status.success() {
-            return Err("typecheck failed".to_string());
+            return Err(if opts.clippy {
+                "clippy check failed".to_string()
+            } else {
+                "typecheck failed".to_string()
+            });
         }
         Ok(())
     };
 
-    if !watch {
-        return run_check(packages);
+    if !opts.watch {
+        return run_check(&initial_packages);
     }
 
-    let _ = run_check(packages);
+    let _ = run_check(&initial_packages);
     println!("[dj check-types] watching for Rust file changes...");
 
     use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
@@ -3756,9 +3917,6 @@ pub fn check_types(
     watcher
         .watch(Path::new("."), RecursiveMode::Recursive)
         .map_err(|e| format!("failed to watch workspace: {e}"))?;
-
-    let workspace_root =
-        std::env::current_dir().map_err(|e| format!("failed to resolve current directory: {e}"))?;
 
     while let Ok(first_event) = rx.recv() {
         std::thread::sleep(Duration::from_millis(150));
@@ -3794,8 +3952,8 @@ pub fn check_types(
         if !any_rs_change {
             continue;
         }
-        let effective = if !packages.is_empty() {
-            packages.to_vec()
+        let effective = if !opts.packages.is_empty() {
+            opts.packages.clone()
         } else {
             target_pkgs
         };
