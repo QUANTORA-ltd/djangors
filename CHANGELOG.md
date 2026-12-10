@@ -5,6 +5,28 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.3.0]
+
+Developer-experience and fast-testing release bringing O(1) transactional test rollback, schema-once test runners, FastAPI-style `TestClient` overrides, built-in interactive `/docs`, linear migration CI gates, and container-aware `dj test` parallelism.
+
+### Added & Changed
+
+- **O(1) Transactional Test Isolation (`djangors-db`, `djangors-test`, `djangors-macros`)**:
+  - Added `Database::begin_test_transaction`, `rollback_test_transaction`, and `is_test_transaction` with automatic `SAVEPOINT` nesting for inner `transaction` / `transaction_conn` calls on SQLite, PostgreSQL, and MySQL.
+  - Added `TestTransaction`, `SharedTestDb`, `shared_test_db_for`, and `#[djangors_test::test(schema = ...)]` so schema setup runs once per worker process and every test rolls back in O(1) time.
+  - Added `TestDatabase::ensure_template` and `TestDatabase::from_template` for fast PostgreSQL template database cloning.
+- **Upgraded `TestClient` & `Router::handle` State Inheritance (`djangors-core`, `djangors-test`)**:
+  - Fixed `Router::handle` to merge `Router::with_state` onto incoming requests while allowing request- and client-level overrides to win.
+  - Added `TestClient::override_state`, `.post`/`.put`/`.patch`/`.delete`/`.head`/`.options`, `.post_json`/`.put_json`/`.patch_json`, `.with_bearer_token`, `.acting_as_user_id`, persistent cookie jar, `.query()`, and `TestResponse::{json, json_value, assert_json, assert_json_value, assert_header, assert_redirect, assert_not_contains}`.
+- **Worker Isolation, Fast Test Hashing & Hermetic Fakes (`djangors-test`, `djangors-auth`, `djangors-mail`)**:
+  - Added `worker_id`, `worker_redis_url`, `worker_key_prefix`, and `worker_db_name` for collision-free parallel test workers.
+  - Added `FakeClock`, `TestOutbox<T>`, `RecordedHttpCall`, and `TestHttpSink` in `djangors-test`, plus `InMemoryBackend::{clear, count, last_message, assert_sent_count, assert_sent_to}` in `djangors-mail`.
+  - Added `FastTestHasher`, `Argon2Hasher::low_cost_for_tests()`, `TEST_PASSWORD`, and cached `test_password_hash()` in `djangors-auth`.
+- **Built-In Interactive `/docs` & Linear Migrations CI Gate (`djangors-rest`, `djangors-migrations`, `djangors-cli`)**:
+  - Added `DocsUi` (`Scalar`, `SwaggerUi`, `Redoc`), `openapi_docs_html`, `mount_openapi_docs`, `OpenApiBuilder::mount_on`, and `mount_with_ui` in `djangors-rest`, and wired `/docs` into `dj new --starter api`.
+  - Added `MigrationLinearityReport` and `check_linear_migrations` in `djangors-migrations`, exposed via `dj makemigrations --check-linear` and `dj check --deploy`.
+  - Upgraded `dj test` with `--workers` (cgroup-aware CPU detection), `--sqlite`/`--postgres`, `--fast`, `--no-nextest`, and `--junit`, and updated `dj new` to scaffold `.config/nextest.toml` and optional `--ci circleci|github` workflows.
+
 ## [1.2.0]
 
 Compilation-speed release bringing Go-like warm edit-save-reload loops, dynamic linking in development, de-monomorphized ORM & middleware internals, and workspace app splitting.

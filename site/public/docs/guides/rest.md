@@ -883,3 +883,23 @@ stable envelope:
 there is nothing to report. Build one directly with
 `DjangorsError::api(status, code, message)` and attach a payload with
 `.with_details(json)`, or convert at a `?` site with the `ApiResultExt` helpers.
+
+---
+
+## Built-In Interactive API Docs (`/docs`)
+
+Mount your OpenAPI 3.1 JSON spec and a zero-config interactive playground (`DocsUi::Scalar` by default, or `DocsUi::SwaggerUi` / `DocsUi::Redoc`) directly on your `Router`:
+
+```rust,illustrative
+use djangors_core::Router;
+use djangors_rest::{DocsUi, OpenApiBuilder};
+
+let mut builder = OpenApiBuilder::new("My API", "1.0.0");
+builder.register_endpoints(&djangors_core::endpoint::collect_endpoints());
+
+// Serves GET /api/openapi.json and GET /docs (Scalar UI by default)
+let router = builder.mount_on(Router::new(), "/docs", "/api/openapi.json");
+
+// Or choose Swagger UI / ReDoc explicitly:
+// let router = builder.mount_with_ui(Router::new(), "/docs", "/api/openapi.json", DocsUi::SwaggerUi);
+```

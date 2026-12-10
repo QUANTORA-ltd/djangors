@@ -1,44 +1,174 @@
 #![deny(missing_docs)]
 //! Small, in-process testing helpers for Djangors applications.
 
+pub use djangors_macros::test;
 pub use djangors_macros::Factory;
+
+pub mod fakes;
+pub mod tx;
+pub mod worker;
+
+pub use fakes::{FakeClock, RecordedHttpCall, TestHttpSink, TestOutbox};
+pub use tx::{
+    schema_key, shared_test_db_for, IntoSchemaResult, RollbackHandle, SharedTestDb, TestTransaction,
+};
+pub use worker::{worker_db_name, worker_id, worker_key_prefix, worker_redis_url};
 
 use bytes::Bytes;
 use djangors_core::{AppState, Request, Response, Router};
 use djangors_db::{config::DatabaseConfig, Database, DbError};
 use djangors_sessions::Session;
 use hyper::http::{
-    header::CONTENT_TYPE, Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri,
+    header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE},
+    Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
 };
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// An in-process client for a Djangors router.
+/// An in-process client for a Djangors router with state overrides, cookie jar,
+/// bearer/session auth helpers, and full HTTP verb & JSON support.
 #[derive(Clone)]
 pub struct TestClient {
     router: Router,
+    state_overrides: AppState,
+    default_headers: HeaderMap,
+    default_session: Option<Session>,
+    cookies: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl TestClient {
     /// Creates a new `TestClient` wrapping `router`.
     pub fn new(router: Router) -> Self {
-        Self { router }
+        Self {
+            router,
+            state_overrides: AppState::new(),
+            default_headers: HeaderMap::new(),
+            default_session: None,
+            cookies: Arc::new(Mutex::new(BTreeMap::new())),
+        }
     }
 
-    /// Prepares a GET request to `path`.
+    /// Overrides a typed dependency in [`AppState`] for every request sent by this
+    /// client (the Djangors equivalent of FastAPI's `app.dependency_overrides`).
+    ///
+    /// Overrides take precedence over any state attached to the wrapped [`Router`].
+    pub fn override_state<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.state_overrides = self.state_overrides.insert(value);
+        self
+    }
+
+    /// Attaches a default header included on every request from this client.
+    pub fn with_default_header(mut self, name: &str, value: &str) -> Self {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .expect("header name must be a valid HTTP token");
+        let header_value = HeaderValue::from_str(value).expect("header value must be valid ASCII");
+        self.default_headers.insert(header_name, header_value);
+        self
+    }
+
+    /// Attaches a default `Authorization: Bearer <token>` header to every request.
+    pub fn with_bearer_token(self, token: &str) -> Self {
+        self.with_default_header("authorization", &format!("Bearer {token}"))
+    }
+
+    /// Attaches a default [`Session`] extension to every request from this client.
+    pub fn with_session(mut self, session: Session) -> Self {
+        self.default_session = Some(session);
+        self
+    }
+
+    /// Convenience helper that attaches a default [`Session`] containing `user_id`
+    /// to every request from this client.
+    pub fn acting_as_user_id(self, user_id: i64) -> Self {
+        let session = Session::new_empty();
+        session.set("user_id", user_id);
+        self.with_session(session)
+    }
+
+    /// Returns the current value of `name` in the client's cookie jar, if set.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookies
+            .lock()
+            .expect("TestClient cookie jar poisoned")
+            .get(name)
+            .cloned()
+    }
+
+    /// Clears all cookies stored in the client's cookie jar.
+    pub fn clear_cookies(&self) {
+        self.cookies
+            .lock()
+            .expect("TestClient cookie jar poisoned")
+            .clear();
+    }
+
+    /// Starts building a request with an arbitrary HTTP `method` and `path`.
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        RequestBuilder::new(
+            self.router.clone(),
+            method,
+            path,
+            self.state_overrides.clone(),
+            self.default_headers.clone(),
+            self.default_session.clone(),
+            Arc::clone(&self.cookies),
+        )
+    }
+
+    /// Prepares a `GET` request to `path`.
     pub fn get(&self, path: &str) -> RequestBuilder {
-        RequestBuilder::new(self.router.clone(), Method::GET, path)
+        self.request(Method::GET, path)
+    }
+
+    /// Prepares a `POST` request to `path`.
+    pub fn post(&self, path: &str) -> RequestBuilder {
+        self.request(Method::POST, path)
+    }
+
+    /// Prepares a `PUT` request to `path`.
+    pub fn put(&self, path: &str) -> RequestBuilder {
+        self.request(Method::PUT, path)
+    }
+
+    /// Prepares a `PATCH` request to `path`.
+    pub fn patch(&self, path: &str) -> RequestBuilder {
+        self.request(Method::PATCH, path)
+    }
+
+    /// Prepares a `DELETE` request to `path`.
+    pub fn delete(&self, path: &str) -> RequestBuilder {
+        self.request(Method::DELETE, path)
+    }
+
+    /// Prepares a `HEAD` request to `path`.
+    pub fn head(&self, path: &str) -> RequestBuilder {
+        self.request(Method::HEAD, path)
+    }
+
+    /// Prepares an `OPTIONS` request to `path`.
+    pub fn options(&self, path: &str) -> RequestBuilder {
+        self.request(Method::OPTIONS, path)
+    }
+
+    /// Prepares a `POST` request to `path` with a JSON-serialized `body`.
+    pub fn post_json<T: serde::Serialize>(&self, path: &str, body: &T) -> RequestBuilder {
+        self.post(path).json(body)
+    }
+
+    /// Prepares a `PUT` request to `path` with a JSON-serialized `body`.
+    pub fn put_json<T: serde::Serialize>(&self, path: &str, body: &T) -> RequestBuilder {
+        self.put(path).json(body)
+    }
+
+    /// Prepares a `PATCH` request to `path` with a JSON-serialized `body`.
+    pub fn patch_json<T: serde::Serialize>(&self, path: &str, body: &T) -> RequestBuilder {
+        self.patch(path).json(body)
     }
 
     /// Prepares a POST request to `path` with urlencoded form pairs.
     pub fn post_form(&self, path: &str, pairs: &[(&str, &str)]) -> RequestBuilder {
-        let body = serde_urlencoded::to_string(pairs).expect("form pairs should encode");
-        let mut builder = RequestBuilder::new(self.router.clone(), Method::POST, path);
-        builder.headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
-        builder.body = Bytes::from(body);
-        builder
+        self.post(path).form(pairs)
     }
 }
 
@@ -51,35 +181,142 @@ pub struct RequestBuilder {
     body: Bytes,
     extensions: Extensions,
     state: AppState,
+    cookies: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl RequestBuilder {
-    fn new(router: Router, method: Method, path: &str) -> Self {
+    fn new(
+        router: Router,
+        method: Method,
+        path: &str,
+        state: AppState,
+        headers: HeaderMap,
+        default_session: Option<Session>,
+        cookies: Arc<Mutex<BTreeMap<String, String>>>,
+    ) -> Self {
+        let mut extensions = Extensions::new();
+        if let Some(session) = default_session {
+            extensions.insert(session);
+        }
         Self {
             router,
             method,
             uri: path.parse().expect("test request path must be a valid URI"),
-            headers: HeaderMap::new(),
+            headers,
             body: Bytes::new(),
-            extensions: Extensions::new(),
-            state: AppState::new(),
+            extensions,
+            state,
+            cookies,
         }
     }
 
-    /// Attaches a session extension to the test request.
+    /// Adds a header to the request.
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .expect("header name must be a valid HTTP token");
+        let header_value = HeaderValue::from_str(value).expect("header value must be valid ASCII");
+        self.headers.insert(header_name, header_value);
+        self
+    }
+
+    /// Sets `Authorization: Bearer <token>` on this request.
+    pub fn bearer_auth(mut self, token: &str) -> Self {
+        let value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .expect("bearer token must be valid ASCII");
+        self.headers.insert(AUTHORIZATION, value);
+        self
+    }
+
+    /// Inserts `name=value` into the client's cookie jar for this and subsequent requests.
+    pub fn cookie(self, name: &str, value: &str) -> Self {
+        self.cookies
+            .lock()
+            .expect("TestClient cookie jar poisoned")
+            .insert(name.to_string(), value.to_string());
+        self
+    }
+
+    /// Appends URL-encoded query parameters to the request URI.
+    pub fn query(mut self, pairs: &[(&str, &str)]) -> Self {
+        let encoded = serde_urlencoded::to_string(pairs).expect("query pairs should encode");
+        if !encoded.is_empty() {
+            let raw = self.uri.to_string();
+            let sep = if raw.contains('?') { '&' } else { '?' };
+            let next = format!("{raw}{sep}{encoded}");
+            self.uri = next
+                .parse()
+                .expect("test request URI with query must remain valid");
+        }
+        self
+    }
+
+    /// Sets the raw request body bytes.
+    pub fn body(mut self, body: impl Into<Bytes>) -> Self {
+        self.body = body.into();
+        self
+    }
+
+    /// Serializes `value` as JSON and sets `Content-Type: application/json`.
+    pub fn json<T: serde::Serialize>(mut self, value: &T) -> Self {
+        let bytes = serde_json::to_vec(value).expect("request JSON body should serialize");
+        self.headers
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        self.body = Bytes::from(bytes);
+        self
+    }
+
+    /// Encodes `pairs` as `application/x-www-form-urlencoded` form data.
+    pub fn form(mut self, pairs: &[(&str, &str)]) -> Self {
+        let encoded = serde_urlencoded::to_string(pairs).expect("form pairs should encode");
+        self.headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        self.body = Bytes::from(encoded);
+        self
+    }
+
+    /// Attaches a session extension to the request.
     pub fn with_session(mut self, session: Session) -> Self {
         self.extensions.insert(session);
         self
     }
 
-    /// Attaches state data to the test request.
+    /// Attaches an arbitrary extension to the request.
+    pub fn with_extension<T: Clone + Send + Sync + 'static>(mut self, ext: T) -> Self {
+        self.extensions.insert(ext);
+        self
+    }
+
+    /// Attaches state data to the request (overrides any matching type on the router).
     pub fn with_state<T: Send + Sync + 'static>(mut self, state: T) -> Self {
         self.state = self.state.insert(state);
         self
     }
 
     /// Sends the test request through the router and returns a [`TestResponse`].
-    pub async fn send(self) -> TestResponse {
+    pub async fn send(mut self) -> TestResponse {
+        if !self.headers.contains_key(COOKIE) {
+            let cookie_header = {
+                let jar = self.cookies.lock().expect("TestClient cookie jar poisoned");
+                if jar.is_empty() {
+                    None
+                } else {
+                    Some(
+                        jar.iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    )
+                }
+            };
+            if let Some(raw) = cookie_header {
+                if let Ok(val) = HeaderValue::from_str(&raw) {
+                    self.headers.insert(COOKIE, val);
+                }
+            }
+        }
+
         let request = Request::new(self.method, self.uri, self.headers, self.body)
             .with_extensions(self.extensions)
             .with_state(self.state);
@@ -87,6 +324,34 @@ impl RequestBuilder {
             Ok(response) => response,
             Err(error) => error.into_response(),
         };
+
+        // Persist any `Set-Cookie` headers back into the client cookie jar.
+        let set_cookies: Vec<String> = response
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect();
+        if !set_cookies.is_empty() {
+            let mut jar = self.cookies.lock().expect("TestClient cookie jar poisoned");
+            for raw in set_cookies {
+                let first_segment = raw.split(';').next().unwrap_or("").trim();
+                if let Some((name, val)) = first_segment.split_once('=') {
+                    let name = name.trim();
+                    let expired = val.is_empty()
+                        || raw
+                            .split(';')
+                            .skip(1)
+                            .any(|attr| attr.trim().eq_ignore_ascii_case("Max-Age=0"));
+                    if expired {
+                        jar.remove(name);
+                    } else {
+                        jar.insert(name.to_string(), val.to_string());
+                    }
+                }
+            }
+        }
+
         TestResponse { response }
     }
 }
@@ -119,9 +384,99 @@ impl TestResponse {
         self
     }
 
+    /// Asserts that the response body text does not contain `needle`.
+    pub fn assert_not_contains(&self, needle: &str) -> &Self {
+        let body = self.body_str();
+        assert!(
+            !body.contains(needle),
+            "expected response body NOT to contain {needle:?}; body: {body}"
+        );
+        self
+    }
+
+    /// Asserts that response header `name` equals `expected`.
+    pub fn assert_header(&self, name: &str, expected: &str) -> &Self {
+        let actual = self.header(name);
+        assert_eq!(
+            actual,
+            Some(expected),
+            "expected header {name:?} == {expected:?}, got {actual:?}"
+        );
+        self
+    }
+
+    /// Asserts that the response is a redirect (3xx) to `location`.
+    pub fn assert_redirect(&self, location: &str) -> &Self {
+        assert!(
+            self.response.status().is_redirection(),
+            "expected 3xx redirect status, got {}",
+            self.response.status()
+        );
+        let actual = self
+            .response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(
+            actual,
+            Some(location),
+            "expected Location header {location:?}, got {actual:?}"
+        );
+        self
+    }
+
+    /// Returns the response headers.
+    pub fn headers(&self) -> &HeaderMap {
+        self.response.headers()
+    }
+
+    /// Returns the string value of response header `name`, if present and valid UTF-8/ASCII.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+    }
+
+    /// Returns the raw response body bytes.
+    pub fn body_bytes(&self) -> &[u8] {
+        self.response.body()
+    }
+
     /// Returns the response body as a UTF-8 string.
     pub fn body_str(&self) -> String {
         String::from_utf8_lossy(self.response.body()).into_owned()
+    }
+
+    /// Deserializes the response body as JSON into `T`.
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, TestError> {
+        Ok(serde_json::from_slice(self.response.body())?)
+    }
+
+    /// Parses the response body as a [`serde_json::Value`].
+    pub fn json_value(&self) -> Result<serde_json::Value, TestError> {
+        Ok(serde_json::from_slice(self.response.body())?)
+    }
+
+    /// Asserts that the JSON-deserialized response body equals `expected`.
+    pub fn assert_json<T: serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+        &self,
+        expected: &T,
+    ) -> &Self {
+        let actual: T = self.json().unwrap_or_else(|e| {
+            panic!("failed to decode JSON response ({e}): {}", self.body_str())
+        });
+        assert_eq!(&actual, expected);
+        self
+    }
+
+    /// Asserts that the JSON response body equals `expected`.
+    pub fn assert_json_value(&self, expected: &serde_json::Value) -> &Self {
+        let actual = self
+            .json_value()
+            .unwrap_or_else(|e| panic!("failed to parse JSON response ({e}): {}", self.body_str()));
+        assert_eq!(&actual, expected);
+        self
     }
 
     /// Returns the HTTP status code of the response.
@@ -177,6 +532,18 @@ fn generate_db_name() -> String {
         .unwrap_or_default()
         .subsec_nanos();
     format!("djangors_test_{pid}_{count}_{nanos}")
+}
+
+fn validate_pg_ident(ident: &str) -> Result<(), DbError> {
+    if ident.is_empty()
+        || ident.len() > 63
+        || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(DbError::ConnectionFailed(format!(
+            "invalid database identifier {ident:?}"
+        )));
+    }
+    Ok(())
 }
 
 /// Which backend a test database is provisioned against.
@@ -277,6 +644,100 @@ impl TestDatabase {
     /// Returns a reference to the underlying [`Database`].
     pub fn database(&self) -> &Database {
         &self.database
+    }
+
+    /// Begins an O(1)-rollback [`TestTransaction`] on this [`TestDatabase`].
+    pub async fn begin_tx(&self) -> Result<TestTransaction, DbError> {
+        TestTransaction::begin(&self.database).await
+    }
+
+    /// Clones a pre-migrated PostgreSQL template database (`CREATE DATABASE ... TEMPLATE ...`)
+    /// for fast parallel test isolation. On SQLite, falls back to an in-memory database.
+    pub async fn from_template(base_url: &str, template_db: &str) -> Result<Self, DbError> {
+        if matches!(
+            djangors_db::Dialect::from_url(base_url),
+            djangors_db::Dialect::Sqlite
+        ) {
+            return Self::isolated_url(base_url).await;
+        }
+        validate_pg_ident(template_db)?;
+
+        let db_name = generate_db_name();
+        let admin_url = replace_db_name(base_url, "postgres");
+        let admin_db = Database::connect(&DatabaseConfig::new(admin_url)).await?;
+
+        let create_sql = format!("CREATE DATABASE \"{db_name}\" TEMPLATE \"{template_db}\"");
+        sqlx::query(sqlx::AssertSqlSafe(create_sql))
+            .execute(admin_db.pool())
+            .await
+            .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
+
+        drop(admin_db);
+
+        let isolated_url = replace_db_name(base_url, &db_name);
+        let database = Database::connect(&DatabaseConfig::new(isolated_url)).await?;
+
+        Ok(Self {
+            database,
+            db_name: Some(db_name),
+            admin_base_url: base_url.to_string(),
+            is_isolated: true,
+        })
+    }
+
+    /// Ensures a PostgreSQL template database named `template_name` exists, creating and
+    /// initializing it via `setup(&db)` once under a cross-process advisory lock.
+    ///
+    /// On SQLite this is a no-op returning `Ok(())`.
+    pub async fn ensure_template<F, Fut, R>(
+        base_url: &str,
+        template_name: &str,
+        setup: F,
+    ) -> Result<(), TestError>
+    where
+        F: FnOnce(&Database) -> Fut,
+        Fut: std::future::Future<Output = R>,
+        R: IntoSchemaResult,
+    {
+        if matches!(
+            djangors_db::Dialect::from_url(base_url),
+            djangors_db::Dialect::Sqlite
+        ) {
+            return Ok(());
+        }
+        validate_pg_ident(template_name)?;
+
+        let admin_url = replace_db_name(base_url, "postgres");
+        let admin_db = Database::connect(&DatabaseConfig::new(admin_url)).await?;
+        let lock =
+            acquire_cross_process_lock(&admin_db, &format!("djangors_tpl_{template_name}")).await?;
+
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+                .bind(template_name)
+                .fetch_one(admin_db.pool())
+                .await?;
+
+        if !exists {
+            let create_sql = format!("CREATE DATABASE \"{template_name}\"");
+            sqlx::query(sqlx::AssertSqlSafe(create_sql))
+                .execute(admin_db.pool())
+                .await?;
+            let tpl_url = replace_db_name(base_url, template_name);
+            let tpl_db = Database::connect(&DatabaseConfig::new(tpl_url)).await?;
+            let setup_res = setup(&tpl_db).await.into_schema_result();
+            drop(tpl_db);
+            sqlx::query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+            )
+            .bind(template_name)
+            .execute(admin_db.pool())
+            .await?;
+            setup_res.map_err(TestError::Other)?;
+        }
+
+        lock.release().await?;
+        Ok(())
     }
 
     /// Executes raw DDL SQL to create a table.

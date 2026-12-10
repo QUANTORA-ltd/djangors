@@ -779,3 +779,43 @@ async fn router_without_limit_uses_default_ten_mib() {
     let at_limit = router.dispatch(post_with_body(vec![0u8; limit])).await;
     assert_eq!(at_limit.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn handle_inherits_router_state_and_allows_request_overrides() {
+    #[derive(Clone, Debug)]
+    struct Label(&'static str);
+
+    async fn read_label(req: Request, _params: PathParams) -> Result<Response, DjangorsError> {
+        let label = req.require_state::<Label>()?;
+        Ok(Response::text(StatusCode::OK, label.0))
+    }
+
+    let router = Router::new()
+        .with_state(Label("prod"))
+        .get("/label", read_label);
+
+    // Inherits router state without manual re-attachment.
+    let req = Request::new(
+        Method::GET,
+        "/label".parse().unwrap(),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    let resp = router.handle(req).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(resp.body()), "prod");
+
+    // Request-level state overrides router state.
+    let override_state = crate::AppState::new().insert(Label("test-override"));
+    let req_override = Request::new(
+        Method::GET,
+        "/label".parse().unwrap(),
+        HeaderMap::new(),
+        Bytes::new(),
+    )
+    .with_state(override_state);
+    let resp_override = router.handle(req_override).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(resp_override.body()),
+        "test-override"
+    );
+}

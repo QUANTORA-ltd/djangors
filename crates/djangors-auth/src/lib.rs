@@ -53,7 +53,8 @@ pub use gdpr::{
     UserDataRegistry,
 };
 pub use hashers::{
-    Argon2Hasher, PasswordHasher, PasswordHasherRegistry, Pbkdf2Sha256Hasher, Pbkdf2Sha512Hasher,
+    test_password_hash, Argon2Hasher, FastTestHasher, LowCostArgon2Hasher, PasswordHasher,
+    PasswordHasherRegistry, Pbkdf2Sha256Hasher, Pbkdf2Sha512Hasher, TEST_PASSWORD,
 };
 pub use impersonation::{
     create_impersonation_log_table, ensure_not_impersonating, impersonation_banner_html,

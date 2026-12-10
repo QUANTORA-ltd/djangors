@@ -618,3 +618,82 @@ fn test_production_settings_branch() {
     // Original values are automatically restored when `_guard` drops.
 }
 ```
+
+---
+
+## 2. Fast Test Isolation (`TestTransaction`, `SharedTestDb`, `#[djangors_test::test]`)
+
+For large suites, creating and migrating a fresh database for every test becomes the main bottleneck. `djangors-test` provides **schema-once + O(1) transactional rollback** on both SQLite and PostgreSQL:
+
+- `SharedTestDb` runs your schema setup **once per worker process**.
+- Each test receives a `TestTransaction` (which derefs to `&Database`, so all ORM querysets, `Model::save()`, and `AppState` work unchanged).
+- Nested `Database::transaction` / `transaction_conn` calls inside your app code automatically become `SAVEPOINT`s.
+- Teardown is a single `ROLLBACK` — discarding all writes in O(1) time while keeping the schema intact.
+
+```rust,illustrative
+use djangors_db::Database;
+use djangors_test::TestTransaction;
+
+async fn setup_schema(db: &Database) {
+    djangors_migrations::migrate(db).await.unwrap();
+}
+
+#[djangors_test::test(schema = setup_schema)]
+async fn test_create_order(db: TestTransaction) {
+    // `setup_schema` already ran once for this worker.
+    // All inserts/updates here roll back automatically on exit.
+    db.conn()
+        .execute("INSERT INTO orders (id, total) VALUES (1, 500)", &[])
+        .await
+        .unwrap();
+}
+```
+
+### PostgreSQL Template Databases (`from_template` / `ensure_template`)
+
+When running parallel PostgreSQL tests that need independent databases (e.g. testing DDL or multi-connection behavior), initialize a template database once and clone it in milliseconds:
+
+```rust,illustrative
+use djangors_test::TestDatabase;
+
+TestDatabase::ensure_template(&base_url, "myapp_test_tpl", |db| async move {
+    djangors_migrations::migrate(db).await
+})
+.await?;
+
+let test_db = TestDatabase::from_template(&base_url, "myapp_test_tpl").await?;
+```
+
+---
+
+## 3. Upgraded `TestClient` (Dependency Overrides, JSON, Cookies & Auth)
+
+`TestClient` supports FastAPI-style state overrides (`override_state`), JSON helpers, automatic cookie jar persistence across requests, bearer/session shortcuts, and response assertions:
+
+```rust,illustrative
+use djangors_core::{Router, StatusCode};
+use djangors_test::TestClient;
+
+let client = TestClient::new(app_router)
+    .override_state(fake_mailer.clone())
+    .with_bearer_token("test-jwt")
+    .acting_as_user_id(42);
+
+let resp = client
+    .post_json("/api/orders", &serde_json::json!({ "sku": "PRO-1" }))
+    .query(&[("dry_run", "false")])
+    .send()
+    .await
+    .assert_status(StatusCode::CREATED);
+
+resp.assert_json_value(&serde_json::json!({ "status": "created" }));
+```
+
+---
+
+## 4. Worker Isolation, Fast Password Hashing & Hermetic Fakes
+
+- **Worker-isolated Redis & prefixes**: `worker_id()`, `worker_redis_url("redis://localhost:6379/0")` (maps parallel workers to Redis DB `1..=15`), `worker_key_prefix("cache")`, and `worker_db_name("app_test")`.
+- **Fast test password hashing** (`djangors-auth`): `FastTestHasher`, `Argon2Hasher::low_cost_for_tests()`, and `test_password_hash()` (computes a valid `$argon2id$` hash for `TEST_PASSWORD` once per process).
+- **Deterministic fakes**: `FakeClock` (`advance`, `rewind`, `set`), `TestOutbox<T>` (`assert_len`, `assert_any`), `TestHttpSink` (`assert_called`, `assert_not_called`), and `djangors_mail::InMemoryBackend` (`assert_sent_count`, `assert_sent_to`, `last_message`, `clear`).
+- **Fast test runner CLI**: `dj test --workers 4 --sqlite --fast --junit junit.xml` auto-detects `cargo-nextest` and Linux container cgroup v2/v1 CPU limits so CI containers do not OOM.

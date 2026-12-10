@@ -80,6 +80,13 @@ impl Request {
         self
     }
 
+    /// Merge `fallback` into this request's [`AppState`], keeping any types already
+    /// attached to the request (so per-request or test overrides win).
+    pub fn merge_state(mut self, fallback: &AppState) -> Self {
+        self.state = self.state.merge(fallback);
+        self
+    }
+
     /// Retrieve a per-request typed value inserted by upstream middleware
     /// (e.g. a session handle), if any was set for type `T`.
     ///

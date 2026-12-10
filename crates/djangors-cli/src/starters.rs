@@ -39,6 +39,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 opt-level = "z"
 lto = "thin"
@@ -98,13 +104,6 @@ pub async fn hello(_req: Request, _params: PathParams) -> Result<Response, Djang
     )
 }}
 
-async fn openapi_spec(_req: Request, _params: PathParams) -> Result<Response, DjangorsError> {{
-    let mut builder = OpenApiBuilder::new("{crate_name} API", "0.1.0");
-    let endpoints = djangors_core::endpoint::collect_endpoints();
-    builder.register_endpoints(&endpoints);
-    Response::json(StatusCode::OK, &builder.build())
-}}
-
 #[tokio::main]
 async fn main() -> Result<(), DjangorsError> {{
     djangors_core::introspect_models_if_requested();
@@ -116,10 +115,17 @@ async fn main() -> Result<(), DjangorsError> {{
         eprintln!("settings warning: {{w}}");
     }}
 
-    let router = Router::new()
-        .endpoint(hello)
-        .get("/api/openapi.json", openapi_spec)
-        .health(HealthChecks::new());
+    let mut builder = OpenApiBuilder::new("{crate_name} API", "0.1.0");
+    let endpoints = djangors_core::endpoint::collect_endpoints();
+    builder.register_endpoints(&endpoints);
+
+    let router = builder.mount_on(
+        Router::new()
+            .endpoint(hello)
+            .health(HealthChecks::new()),
+        "/docs",
+        "/api/openapi.json",
+    );
     let router_service = djangors_core::router::RouterService::new(router, settings.debug);
 
     let service = tower::ServiceBuilder::new()

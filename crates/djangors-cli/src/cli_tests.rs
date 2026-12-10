@@ -5,9 +5,10 @@ fn test_parse_new() {
     let args = vec!["dj", "new", "myproject"];
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
-        Commands::New { name, starter } => {
+        Commands::New { name, starter, ci } => {
             assert_eq!(name, "myproject");
             assert_eq!(starter, StarterKit::Minimal);
+            assert!(ci.is_none());
         }
         _ => panic!("Expected Commands::New"),
     }
@@ -25,7 +26,7 @@ fn test_parse_new_starters() {
     for (flag, expected) in cases {
         let cli = Cli::try_parse_from(["dj", "new", "myproject", "--starter", flag]).unwrap();
         match cli.command {
-            Commands::New { name, starter } => {
+            Commands::New { name, starter, .. } => {
                 assert_eq!(name, "myproject");
                 assert_eq!(starter, expected);
             }
@@ -71,8 +72,12 @@ fn test_parse_makemigrations_check() {
     let args = vec!["dj", "makemigrations", "--check"];
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
-        Commands::Makemigrations { check } => {
+        Commands::Makemigrations {
+            check,
+            check_linear,
+        } => {
             assert!(check);
+            assert!(!check_linear);
         }
         _ => panic!("Expected Commands::Makemigrations"),
     }
@@ -429,4 +434,75 @@ fn test_parse_new_app_crate_flag() {
 fn test_parse_doctor() {
     let cli = Cli::try_parse_from(["dj", "doctor"]).unwrap();
     assert!(matches!(cli.command, Commands::Doctor));
+}
+
+#[test]
+fn test_parse_test_with_workers_sqlite_fast_and_junit() {
+    let cli = Cli::try_parse_from([
+        "dj",
+        "test",
+        "--workers",
+        "4",
+        "--sqlite",
+        "--fast",
+        "--no-nextest",
+        "--junit",
+        "out.xml",
+        "auth::",
+    ])
+    .unwrap();
+    match cli.command {
+        Commands::Test {
+            workers,
+            sqlite,
+            postgres,
+            fast,
+            no_nextest,
+            junit,
+            args,
+        } => {
+            assert_eq!(workers, Some(4));
+            assert!(sqlite);
+            assert!(!postgres);
+            assert!(fast);
+            assert!(no_nextest);
+            assert_eq!(junit, Some(PathBuf::from("out.xml")));
+            assert_eq!(args, vec!["auth::".to_string()]);
+        }
+        _ => panic!("Expected Commands::Test"),
+    }
+}
+
+#[test]
+fn test_parse_makemigrations_check_linear_and_new_ci() {
+    let cli_mig = Cli::try_parse_from(["dj", "makemigrations", "--check-linear"]).unwrap();
+    match cli_mig.command {
+        Commands::Makemigrations {
+            check,
+            check_linear,
+        } => {
+            assert!(!check);
+            assert!(check_linear);
+        }
+        _ => panic!("Expected Commands::Makemigrations"),
+    }
+
+    let cli_new = Cli::try_parse_from([
+        "dj",
+        "new",
+        "my_app",
+        "--starter",
+        "api",
+        "--ci",
+        "circleci",
+    ])
+    .unwrap();
+    match cli_new.command {
+        Commands::New { name, starter, ci } => {
+            assert_eq!(name, "my_app");
+            assert_eq!(starter, StarterKit::Api);
+            assert_eq!(ci, Some(CiProvider::Circleci));
+        }
+        _ => panic!("Expected Commands::New"),
+    }
 }

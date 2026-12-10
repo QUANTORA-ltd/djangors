@@ -1511,3 +1511,115 @@ fn test_format_doctor_report_flags_full_tokio() {
     assert!(report.contains("WARN: tokio uses features = [\"full\"]"));
     assert!(report.contains("WARN: [profile.dev] missing"));
 }
+
+#[test]
+fn test_parse_cgroup_v2_and_build_test_command() {
+    assert_eq!(parse_cgroup_v2_cpu_max("200000 100000\n"), Some(2));
+    assert_eq!(parse_cgroup_v2_cpu_max("50000 100000\n"), Some(1));
+    assert_eq!(parse_cgroup_v2_cpu_max("max 100000\n"), None);
+
+    let tc = FastDevToolchain {
+        dylib_feature: Some("fast-dev".to_string()),
+        linker: Some("wild"),
+        has_cranelift: false,
+        has_sccache: false,
+    };
+    let opts = TestRunOptions {
+        workers: Some(3),
+        sqlite: true,
+        postgres: false,
+        fast: true,
+        no_nextest: false,
+        junit: Some(PathBuf::from("junit.xml")),
+        args: vec!["auth::".to_string()],
+    };
+    let cmd_nextest = build_test_command(&opts, true, &tc);
+    let nextest_args: Vec<String> = cmd_nextest
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        nextest_args,
+        vec![
+            "nextest",
+            "run",
+            "--test-threads",
+            "3",
+            "--profile",
+            "ci",
+            "--features",
+            "fast-dev",
+            "auth::"
+        ]
+    );
+
+    let cmd_cargo = build_test_command(&opts, false, &tc);
+    let cargo_args: Vec<String> = cmd_cargo
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        cargo_args,
+        vec![
+            "test",
+            "--features",
+            "fast-dev",
+            "auth::",
+            "--",
+            "--test-threads",
+            "3"
+        ]
+    );
+}
+
+#[test]
+fn test_makemigrations_check_linear_and_new_ci_scaffolding() {
+    let _guard = FS_MUTEX.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("dj_test_ci_lin_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let api_proj = root.join("api_ci");
+    new_with_options(
+        api_proj.to_str().unwrap(),
+        crate::cli::StarterKit::Api,
+        Some(crate::cli::CiProvider::Circleci),
+    )
+    .unwrap();
+    assert!(api_proj.join(".config/nextest.toml").is_file());
+    assert!(api_proj.join(".circleci/config.yml").is_file());
+    let main_rs = std::fs::read_to_string(api_proj.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("mount_on("));
+    assert!(main_rs.contains("\"/docs\""));
+
+    let gh_proj = root.join("gh_ci");
+    new_with_options(
+        gh_proj.to_str().unwrap(),
+        crate::cli::StarterKit::Minimal,
+        Some(crate::cli::CiProvider::Github),
+    )
+    .unwrap();
+    assert!(gh_proj.join(".github/workflows/ci.yml").is_file());
+
+    // Verify makemigrations --check-linear passes on linear migrations and fails on duplicate prefix.
+    std::fs::create_dir_all(gh_proj.join("migrations")).unwrap();
+    std::fs::write(
+        gh_proj.join("migrations/0001_init.sql"),
+        "-- up\nSELECT 1;\n",
+    )
+    .unwrap();
+    let old = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&gh_proj).unwrap();
+    assert!(makemigrations_with_options(false, true).is_ok());
+
+    std::fs::write(
+        gh_proj.join("migrations/0001_conflict.sql"),
+        "-- up\nSELECT 1;\n",
+    )
+    .unwrap();
+    let err = makemigrations_with_options(false, true).unwrap_err();
+    assert!(err.contains("duplicate migration prefix '0001'"));
+
+    std::env::set_current_dir(old).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}

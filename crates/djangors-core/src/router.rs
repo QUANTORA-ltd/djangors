@@ -631,7 +631,10 @@ impl Router {
         self.handle_dispatch_inner(req).instrument(span).await
     }
 
-    async fn handle_dispatch_inner(&self, req: Request) -> Result<ResponseKind, DjangorsError> {
+    async fn handle_dispatch_inner(&self, mut req: Request) -> Result<ResponseKind, DjangorsError> {
+        if !self.state.is_empty() {
+            req = req.merge_state(&self.state);
+        }
         let path = req.path().to_string();
         let method = req.method().clone();
 

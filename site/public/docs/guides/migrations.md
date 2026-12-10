@@ -475,3 +475,11 @@ let squashed_path = squash_migrations(
     "0001_squashed_0005",
 )?;
 ```
+
+- **Linear Migration CI Gate (`dj makemigrations --check-linear` & `check_linear_migrations`)**: Catch parallel feature branches that introduce duplicate numeric prefixes, missing `-- dependencies:`, or multiple migration heads before deploying:
+
+```bash
+dj makemigrations --check-linear
+```
+
+`dj check --deploy` also runs `check_linear_migrations` automatically whenever a `migrations/` directory is present.
