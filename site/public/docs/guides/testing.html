@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-ab02524b.js";
+            window.path_to_searchindex_js = "../searchindex-bbe89dd6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-805d447c.js"></script>
@@ -834,6 +834,15 @@ resp.assert_json_value(&amp;serde_json::json!({ "status": "created" }));
 <li><strong>Fast test password hashing</strong> (<code>djangors-auth</code>): <code>FastTestHasher</code>, <code>Argon2Hasher::low_cost_for_tests()</code>, and <code>test_password_hash()</code> (computes a valid <code>$argon2id$</code> hash for <code>TEST_PASSWORD</code> once per process).</li>
 <li><strong>Deterministic fakes</strong>: <code>FakeClock</code> (<code>advance</code>, <code>rewind</code>, <code>set</code>), <code>TestOutbox&lt;T&gt;</code> (<code>assert_len</code>, <code>assert_any</code>), <code>TestHttpSink</code> (<code>assert_called</code>, <code>assert_not_called</code>), and <code>djangors_mail::InMemoryBackend</code> (<code>assert_sent_count</code>, <code>assert_sent_to</code>, <code>last_message</code>, <code>clear</code>).</li>
 <li><strong>Fast test runner CLI</strong>: <code>dj test --workers 4 --sqlite --fast --junit junit.xml</code> auto-detects <code>cargo-nextest</code> and Linux container cgroup v2/v1 CPU limits so CI containers do not OOM.</li>
+</ul>
+<hr>
+<h2 id="5-content-addressed-postgresql-snapshots--persistent-worker-dbs"><a class="header" href="#5-content-addressed-postgresql-snapshots--persistent-worker-dbs">5. Content-Addressed PostgreSQL Snapshots &amp; Persistent Worker DBs</a></h2>
+<p>When running against PostgreSQL (<code>TEST_BACKEND=postgres</code>), Djangors avoids re-running migrations or dropping/recreating databases for every test:</p>
+<ul>
+<li><strong><code>PgSnapshot::from_migrations_dir</code> &amp; <code>PgSnapshot::chain</code></strong>: Hashes your <code>migrations/</code> directory with SHA-256 (<code>fingerprint_dir</code>), builds <code>djangors_snap_&lt;hash&gt;</code> once under an advisory lock (<code>IS_TEMPLATE = true</code>, <code>ALLOW_CONNECTIONS = false</code>, <code>synchronous_commit = off</code>), and prunes stale snapshots automatically.</li>
+<li><strong>Per-worker cloned DBs (<code>PgSnapshot::worker_db</code> &amp; <code>#[djangors_test::test(schema = ...)]</code>)</strong>: Clones with <code>STRATEGY = FILE_COPY</code> (PG 15+, with automatic <code>55006</code> backoff) into <code>djangors_w_&lt;worker&gt;_&lt;hash&gt;</code>. Warm test runs reuse the existing worker DB with <strong>zero migrations and zero <code>CREATE DATABASE</code></strong>, wrapping each test in O(1) <code>TestTransaction</code> rollback.</li>
+<li><strong>Dirty-table-only reset (<code>TestDatabase::reset_fast</code>)</strong>: For multi-connection tests that must <code>COMMIT</code>, queries <code>pg_stat_user_tables</code> and runs <code>TRUNCATE TABLE ... RESTART IDENTITY CASCADE</code> on only the tables that were written.</li>
+<li><strong>CI <code>tmpfs</code> tip</strong>: Mounting PostgreSQL <code>PGDATA</code> on <code>/dev/shm</code> in CI eliminates disk fsync overhead on template clones and commits.</li>
 </ul>
 
                     </main>

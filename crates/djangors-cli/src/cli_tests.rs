@@ -506,3 +506,102 @@ fn test_parse_makemigrations_check_linear_and_new_ci() {
         _ => panic!("Expected Commands::New"),
     }
 }
+
+#[test]
+fn test_parse_check_types_and_db_snapshot() {
+    let cli_ct = Cli::try_parse_from([
+        "dj",
+        "check-types",
+        "-p",
+        "djangors-orm",
+        "--watch",
+        "--all-targets",
+        "--fast",
+    ])
+    .unwrap();
+    match cli_ct.command {
+        Commands::CheckTypes {
+            package,
+            watch,
+            all_targets,
+            fast,
+        } => {
+            assert_eq!(package, vec!["djangors-orm"]);
+            assert!(watch);
+            assert!(all_targets);
+            assert!(fast);
+        }
+        _ => panic!("Expected Commands::CheckTypes"),
+    }
+
+    let cli_save =
+        Cli::try_parse_from(["dj", "db", "snapshot", "save", "before_mig", "--force"]).unwrap();
+    match cli_save.command {
+        Commands::Db {
+            action:
+                DbCommands::Snapshot {
+                    action:
+                        SnapshotCommands::Save {
+                            name,
+                            force,
+                            database_url,
+                        },
+                },
+        } => {
+            assert_eq!(name, "before_mig");
+            assert!(force);
+            assert!(database_url.is_none());
+        }
+        _ => panic!("Expected Commands::Db Snapshot Save"),
+    }
+
+    let cli_restore =
+        Cli::try_parse_from(["dj", "db", "snapshot", "restore", "before_mig"]).unwrap();
+    assert!(matches!(
+        cli_restore.command,
+        Commands::Db {
+            action: DbCommands::Snapshot {
+                action: SnapshotCommands::Restore { .. }
+            }
+        }
+    ));
+
+    let cli_list = Cli::try_parse_from(["dj", "db", "snapshot", "list", "--all"]).unwrap();
+    assert!(matches!(
+        cli_list.command,
+        Commands::Db {
+            action: DbCommands::Snapshot {
+                action: SnapshotCommands::List { all: true, .. }
+            }
+        }
+    ));
+
+    let cli_drop = Cli::try_parse_from(["dj", "db", "snapshot", "drop", "before_mig"]).unwrap();
+    assert!(matches!(
+        cli_drop.command,
+        Commands::Db {
+            action: DbCommands::Snapshot {
+                action: SnapshotCommands::Drop { .. }
+            }
+        }
+    ));
+
+    let cli_prune = Cli::try_parse_from([
+        "dj",
+        "db",
+        "snapshot",
+        "prune",
+        "--keep",
+        "before_mig",
+        "--all",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli_prune.command,
+        Commands::Db {
+            action: DbCommands::Snapshot {
+                action: SnapshotCommands::Prune { all: true, .. }
+            }
+        }
+    ));
+}

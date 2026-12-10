@@ -297,6 +297,13 @@ let service = MiddlewareStack::new(Router::new(), true)
 ```
 
 - Split large projects into independent Cargo workspace crates with `dj new-app billing --crate` (`apps/billing/`), so editing one app does not recompile models or views in unrelated apps.
-- Inside `djangors-orm` and `#[derive(Model)]`, `QuerySet<T>` and `save`/`update`/`delete`/`restore` delegate to non-generic `QuerySetInner` and `djangors_orm::runtime` helpers compiled once in `djangors-orm`.
+- Inside `djangors-orm` and `#[derive(Model)]`, `QuerySet<T>` and `save`/`update`/`delete`/`restore` delegate to non-generic `QuerySetInner` and `djangors_orm::runtime` boxed-future helpers compiled once in `djangors-orm`.
+
+### 4. Faster Typechecking (`#[djangors(lean)]`, `#[djangors(test_only)]`, & `dj check-types --watch`)
+
+- **`#[djangors(lean)]`** on `#[derive(Model)]` skips generating `<Model>FormCleaned` / `ModelForm` (`no_form`) and per-field `write_json` codegen (`runtime_json`), shrinking generated AST per API model.
+- **`const` `ModelMeta` & signals**: `#[derive(Model)]` emits `static META` and `static SIGNAL` directly via `const fn` with zero `OnceLock` closures and zero per-model `async fn` state machines.
+- **`#[djangors(test_only)]`** on `#[derive(Factory)]` gates the generated `<Model>Factory` builder behind `#[cfg(test)]` so normal `cargo check` skips factory codegen.
+- **`dj check-types --watch [--fast]`**: Watches `.rs` changes and runs `cargo check --message-format=short -p <owning-crate>` for sub-second crate-scoped typechecks.
 
 > **Tip:** See [Deployment](deployment.md#keeping-binaries-and-target-small) for production Docker multi-stage builds and `dj check --deploy`.

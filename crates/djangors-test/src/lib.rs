@@ -5,12 +5,16 @@ pub use djangors_macros::test;
 pub use djangors_macros::Factory;
 
 pub mod fakes;
+pub mod snapshot;
 pub mod tx;
 pub mod worker;
 
+pub use djangors_db::snapshot::{fingerprint_dir, fingerprint_str, SnapshotInfo};
 pub use fakes::{FakeClock, RecordedHttpCall, TestHttpSink, TestOutbox};
+pub use snapshot::PgSnapshot;
 pub use tx::{
-    schema_key, shared_test_db_for, IntoSchemaResult, RollbackHandle, SharedTestDb, TestTransaction,
+    schema_key, schema_tag, shared_test_db_for, shared_test_db_for_schema, IntoSchemaResult,
+    RollbackHandle, SharedTestDb, TestTransaction,
 };
 pub use worker::{worker_db_name, worker_id, worker_key_prefix, worker_redis_url};
 
@@ -505,24 +509,11 @@ pub enum TestError {
     Other(String),
 }
 
+#[cfg(test)]
+pub(crate) use djangors_db::snapshot::replace_db_name;
+
 /// A unique database name counter, shared across the process.
 static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Replaces the database name component in a `postgres://` URL string.
-fn replace_db_name(url: &str, new_db: &str) -> String {
-    let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
-    let after_scheme = &url[scheme_end..];
-    if let Some(relative_slash) = after_scheme.rfind('/') {
-        let slash_pos = scheme_end + relative_slash;
-        let after_slash = &url[slash_pos + 1..];
-        match after_slash.find('?') {
-            Some(q) => format!("{}/{}{}", &url[..slash_pos], new_db, &after_slash[q..]),
-            None => format!("{}/{}", &url[..slash_pos], new_db),
-        }
-    } else {
-        format!("{}/{}", url.trim_end_matches('/'), new_db)
-    }
-}
 
 fn generate_db_name() -> String {
     let pid = std::process::id();
@@ -532,18 +523,6 @@ fn generate_db_name() -> String {
         .unwrap_or_default()
         .subsec_nanos();
     format!("djangors_test_{pid}_{count}_{nanos}")
-}
-
-fn validate_pg_ident(ident: &str) -> Result<(), DbError> {
-    if ident.is_empty()
-        || ident.len() > 63
-        || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return Err(DbError::ConnectionFailed(format!(
-            "invalid database identifier {ident:?}"
-        )));
-    }
-    Ok(())
 }
 
 /// Which backend a test database is provisioned against.
@@ -651,7 +630,7 @@ impl TestDatabase {
         TestTransaction::begin(&self.database).await
     }
 
-    /// Clones a pre-migrated PostgreSQL template database (`CREATE DATABASE ... TEMPLATE ...`)
+    /// Clones a pre-migrated PostgreSQL template database (`STRATEGY = FILE_COPY` on PG 15+)
     /// for fast parallel test isolation. On SQLite, falls back to an in-memory database.
     pub async fn from_template(base_url: &str, template_db: &str) -> Result<Self, DbError> {
         if matches!(
@@ -660,21 +639,12 @@ impl TestDatabase {
         ) {
             return Self::isolated_url(base_url).await;
         }
-        validate_pg_ident(template_db)?;
 
         let db_name = generate_db_name();
-        let admin_url = replace_db_name(base_url, "postgres");
-        let admin_db = Database::connect(&DatabaseConfig::new(admin_url)).await?;
+        djangors_db::snapshot::clone_database_from_template(base_url, template_db, &db_name)
+            .await?;
 
-        let create_sql = format!("CREATE DATABASE \"{db_name}\" TEMPLATE \"{template_db}\"");
-        sqlx::query(sqlx::AssertSqlSafe(create_sql))
-            .execute(admin_db.pool())
-            .await
-            .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
-
-        drop(admin_db);
-
-        let isolated_url = replace_db_name(base_url, &db_name);
+        let isolated_url = djangors_db::snapshot::replace_db_name(base_url, &db_name);
         let database = Database::connect(&DatabaseConfig::new(isolated_url)).await?;
 
         Ok(Self {
@@ -689,14 +659,13 @@ impl TestDatabase {
     /// initializing it via `setup(&db)` once under a cross-process advisory lock.
     ///
     /// On SQLite this is a no-op returning `Ok(())`.
-    pub async fn ensure_template<F, Fut, R>(
+    pub async fn ensure_template<F, R>(
         base_url: &str,
         template_name: &str,
         setup: F,
     ) -> Result<(), TestError>
     where
-        F: FnOnce(&Database) -> Fut,
-        Fut: std::future::Future<Output = R>,
+        F: AsyncFnOnce(&Database) -> R,
         R: IntoSchemaResult,
     {
         if matches!(
@@ -705,39 +674,33 @@ impl TestDatabase {
         ) {
             return Ok(());
         }
-        validate_pg_ident(template_name)?;
-
-        let admin_url = replace_db_name(base_url, "postgres");
-        let admin_db = Database::connect(&DatabaseConfig::new(admin_url)).await?;
-        let lock =
-            acquire_cross_process_lock(&admin_db, &format!("djangors_tpl_{template_name}")).await?;
-
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
-                .bind(template_name)
-                .fetch_one(admin_db.pool())
-                .await?;
-
-        if !exists {
-            let create_sql = format!("CREATE DATABASE \"{template_name}\"");
-            sqlx::query(sqlx::AssertSqlSafe(create_sql))
-                .execute(admin_db.pool())
-                .await?;
-            let tpl_url = replace_db_name(base_url, template_name);
-            let tpl_db = Database::connect(&DatabaseConfig::new(tpl_url)).await?;
-            let setup_res = setup(&tpl_db).await.into_schema_result();
-            drop(tpl_db);
-            sqlx::query(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-            )
-            .bind(template_name)
-            .execute(admin_db.pool())
-            .await?;
-            setup_res.map_err(TestError::Other)?;
-        }
-
-        lock.release().await?;
+        djangors_db::snapshot::ensure_snapshot_template(
+            base_url,
+            template_name,
+            None,
+            async |db| setup(db).await.into_schema_result(),
+        )
+        .await?;
         Ok(())
+    }
+
+    /// Fast reset for multi-connection tests that must commit across connections.
+    ///
+    /// On PostgreSQL, truncates only tables that recorded writes in `pg_stat_user_tables`
+    /// (`TRUNCATE ... RESTART IDENTITY CASCADE`). On SQLite, clears all user tables while
+    /// preserving the schema and migration history.
+    pub async fn reset_fast(&self) -> Result<Vec<String>, DbError> {
+        match self.database.dialect() {
+            djangors_db::Dialect::Postgres => {
+                djangors_db::snapshot::reset_dirty_tables_pg(&self.database).await
+            }
+            djangors_db::Dialect::Sqlite => {
+                djangors_db::snapshot::truncate_all_user_tables(&self.database).await
+            }
+            _ => Err(DbError::QueryFailed(sqlx::Error::Protocol(
+                "reset_fast is only supported for PostgreSQL and SQLite".to_string(),
+            ))),
+        }
     }
 
     /// Executes raw DDL SQL to create a table.
@@ -796,8 +759,7 @@ impl TestDatabase {
 
         let db_name = generate_db_name();
 
-        let admin_url = replace_db_name(url, "postgres");
-        let admin_db = Database::connect(&DatabaseConfig::new(admin_url)).await?;
+        let admin_db = djangors_db::snapshot::admin_database(url).await?;
 
         let create_sql = format!("CREATE DATABASE \"{db_name}\"");
         sqlx::query(sqlx::AssertSqlSafe(create_sql))
@@ -805,9 +767,12 @@ impl TestDatabase {
             .await
             .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
 
-        drop(admin_db);
+        let sync_sql = format!("ALTER DATABASE \"{db_name}\" SET synchronous_commit = off");
+        let _ = sqlx::query(sqlx::AssertSqlSafe(sync_sql))
+            .execute(admin_db.pool())
+            .await;
 
-        let isolated_url = replace_db_name(url, &db_name);
+        let isolated_url = djangors_db::snapshot::replace_db_name(url, &db_name);
         let database = Database::connect(&DatabaseConfig::new(isolated_url)).await?;
 
         Ok(Self {
@@ -821,36 +786,24 @@ impl TestDatabase {
     /// Explicitly drops the throwaway database backing this [`TestDatabase`].
     ///
     /// This is the **primary cleanup mechanism** for isolated databases.
-    pub async fn cleanup(self) -> Result<(), TestError> {
+    pub async fn cleanup(mut self) -> Result<(), TestError> {
         if self.database.dialect() == djangors_db::Dialect::Sqlite {
-            // SQLite in-memory database dies automatically with the connection handle.
+            self.is_isolated = false;
             return Ok(());
         }
 
-        let db_name = match self.db_name.as_ref() {
-            Some(name) => name.clone(),
+        let db_name = match self.db_name.take() {
+            Some(name) => name,
             None => return Ok(()),
         };
-        let admin_base_url = self.admin_base_url.clone();
+        self.is_isolated = false;
+        let admin_base_url = std::mem::take(&mut self.admin_base_url);
 
         drop(self);
 
-        let admin_url = replace_db_name(&admin_base_url, "postgres");
-        let admin_db = Database::connect(&DatabaseConfig::new(admin_url))
+        djangors_db::snapshot::drop_database_fast(&admin_base_url, &db_name)
             .await
             .map_err(TestError::Db)?;
-
-        sqlx::query(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-        )
-        .bind(&db_name)
-        .execute(admin_db.pool())
-        .await?;
-
-        let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\"");
-        sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-            .execute(admin_db.pool())
-            .await?;
 
         Ok(())
     }
@@ -885,24 +838,12 @@ impl Drop for TestDatabase {
         if !self.is_isolated || self.database.dialect() == djangors_db::Dialect::Sqlite {
             return;
         }
-        if let Some(ref db_name) = self.db_name {
+        if let Some(db_name) = self.db_name.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let db_name = db_name.clone();
-                let admin_base_url = self.admin_base_url.clone();
+                let admin_base_url = std::mem::take(&mut self.admin_base_url);
                 handle.spawn(async move {
-                    let admin_url = replace_db_name(&admin_base_url, "postgres");
-                    if let Ok(admin_db) =
-                        Database::connect(&DatabaseConfig::new(admin_url)).await
-                    {
-                        let _ = sqlx::query(
-                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-                        )
-                        .bind(&db_name)
-                        .execute(admin_db.pool())
-                        .await;
-                        let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\"");
-                        let _ = sqlx::query(sqlx::AssertSqlSafe(drop_sql)).execute(admin_db.pool()).await;
-                    }
+                    let _ =
+                        djangors_db::snapshot::drop_database_fast(&admin_base_url, &db_name).await;
                 });
             }
         }

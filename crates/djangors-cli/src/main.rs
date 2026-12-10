@@ -4,7 +4,7 @@ mod manage_commands;
 mod starters;
 
 use clap::Parser;
-use cli::{Cli, Commands, GenerateCommands};
+use cli::{Cli, Commands, DbCommands, GenerateCommands, SnapshotCommands};
 
 fn builtin_command_names() -> std::collections::HashSet<&'static str> {
     [
@@ -41,6 +41,8 @@ fn builtin_command_names() -> std::collections::HashSet<&'static str> {
         "changepassword",
         "createcachetable",
         "showurls",
+        "check-types",
+        "db",
     ]
     .into_iter()
     .collect()
@@ -366,5 +368,65 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::CheckTypes {
+            package,
+            watch,
+            all_targets,
+            fast,
+        } => {
+            if let Err(e) = commands::check_types(&package, watch, all_targets, fast) {
+                eprintln!("[dj check-types] error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Db { action } => match action {
+            DbCommands::Snapshot { action } => match action {
+                SnapshotCommands::Save {
+                    name,
+                    force,
+                    database_url,
+                } => {
+                    if let Err(e) =
+                        commands::db_snapshot_save(&name, force, database_url.as_deref()).await
+                    {
+                        eprintln!("[dj db snapshot save] error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                SnapshotCommands::Restore { name, database_url } => {
+                    if let Err(e) =
+                        commands::db_snapshot_restore(&name, database_url.as_deref()).await
+                    {
+                        eprintln!("[dj db snapshot restore] error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                SnapshotCommands::List { all, database_url } => {
+                    if let Err(e) = commands::db_snapshot_list(all, database_url.as_deref()).await {
+                        eprintln!("[dj db snapshot list] error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                SnapshotCommands::Drop { name, database_url } => {
+                    if let Err(e) = commands::db_snapshot_drop(&name, database_url.as_deref()).await
+                    {
+                        eprintln!("[dj db snapshot drop] error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                SnapshotCommands::Prune {
+                    keep,
+                    all,
+                    database_url,
+                } => {
+                    if let Err(e) =
+                        commands::db_snapshot_prune(&keep, all, database_url.as_deref()).await
+                    {
+                        eprintln!("[dj db snapshot prune] error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            },
+        },
     }
 }

@@ -203,6 +203,8 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut indexes = None;
     let mut manager = None;
     let mut soft_delete = false;
+    let mut no_form = false;
+    let mut runtime_json = false;
 
     let struct_name_ident = &input.ident;
     let struct_name = struct_name_ident.to_string();
@@ -352,6 +354,13 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                 } else if meta.path.is_ident("soft_delete") {
                     soft_delete = true;
+                } else if meta.path.is_ident("no_form") {
+                    no_form = true;
+                } else if meta.path.is_ident("runtime_json") {
+                    runtime_json = true;
+                } else if meta.path.is_ident("lean") {
+                    no_form = true;
+                    runtime_json = true;
                 }
                 Ok(())
             })?;
@@ -1212,10 +1221,13 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
         let name_ident = Ident::new(name, proc_macro2::Span::call_site());
         quote! {
             #[doc = #doc]
-            pub async fn #name_ident(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
+            pub fn #name_ident<'a>(
+                &self,
+                db: &'a djangors_orm::djangors_db::Database,
+            ) -> djangors_orm::runtime::ModelFuture<'a, ()> {
                 let payload = djangors_orm::Model::field_values(self);
                 let val = #delete_bind;
-                djangors_orm::runtime::delete_model_hard(
+                djangors_orm::runtime::delete_model_hard_boxed(
                     #table_name,
                     Self::meta().struct_name,
                     #pk_col_str,
@@ -1225,7 +1237,6 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                     Self::post_delete_signal(),
                     payload,
                 )
-                .await
             }
         }
     };
@@ -1235,10 +1246,13 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
             let soft_delete_method = quote! {
                 /// Soft-deletes the row: sets `deleted_at` to the current time instead of
                 /// removing it. Returns `OrmError::NotFound` if no live row matches the primary key.
-                pub async fn delete(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
+                pub fn delete<'a>(
+                    &self,
+                    db: &'a djangors_orm::djangors_db::Database,
+                ) -> djangors_orm::runtime::ModelFuture<'a, ()> {
                     let payload = djangors_orm::Model::field_values(self);
                     let val = #delete_bind;
-                    djangors_orm::runtime::delete_model_soft(
+                    djangors_orm::runtime::delete_model_soft_boxed(
                         #table_name,
                         Self::meta().struct_name,
                         #deleted_col,
@@ -1249,7 +1263,6 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                         Self::post_delete_signal(),
                         payload,
                     )
-                    .await
                 }
             };
             let force = hard_delete_method(
@@ -1260,9 +1273,12 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
             let restore = quote! {
                 /// Restores a soft-deleted row by setting `deleted_at` back to `NULL`. Returns
                 /// `OrmError::NotFound` if no soft-deleted row matches the primary key.
-                pub async fn restore(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
+                pub fn restore<'a>(
+                    &self,
+                    db: &'a djangors_orm::djangors_db::Database,
+                ) -> djangors_orm::runtime::ModelFuture<'a, ()> {
                     let val = #delete_bind;
-                    let row = djangors_orm::runtime::restore_model(
+                    djangors_orm::runtime::restore_model_boxed::<Self>(
                         #table_name,
                         Self::meta().struct_name,
                         #deleted_col,
@@ -1270,12 +1286,11 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                         djangors_orm::BindValue::from(val),
                         db,
                         Self::pre_save_signal(),
+                        Self::post_save_signal(),
                         djangors_orm::Model::field_values(self),
+                        Self::from_row,
+                        <Self as djangors_orm::Model>::field_values,
                     )
-                    .await?;
-                    let restored = Self::from_row(&row)?;
-                    Self::post_save_signal().send(djangors_orm::Model::field_values(&restored)).await;
-                    Ok(())
                 }
             };
             quote! {
@@ -1377,32 +1392,71 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let (form_struct_tok, form_inherent_methods_tok, form_trait_impl_tok) = if no_form {
+        (quote! {}, quote! {}, quote! {})
+    } else {
+        (
+            quote! {
+                #[allow(missing_docs)]
+                #[derive(Debug)]
+                pub struct #form_cleaned_name { #(pub #form_idents: #form_types),* }
+            },
+            quote! {
+                pub fn validate_form(data: &std::collections::HashMap<String, String>) -> Result<#form_cleaned_name, djangors_orm::djangors_forms::FormErrors> {
+                    use djangors_orm::djangors_forms::FormField;
+                    let mut errors = djangors_orm::djangors_forms::FormErrors::new();
+                    #(let #form_val_idents = match (#form_validators).clean(data.get(#form_names).map(String::as_str)) { Ok(v) => Some(v), Err(e) => { for m in e.0 { errors.add_field_error(#form_names, m); } None } };)*
+                    if !errors.is_empty() { return Err(errors); }
+                    Ok(#form_cleaned_name { #(#form_idents: #form_val_idents.unwrap()),* })
+                }
+
+                pub fn from_cleaned_form(cleaned: #form_cleaned_name) -> Self {
+                    Self { #(#form_construct),* #(,#m2m_construct)* }
+                }
+
+                pub fn apply_cleaned_form(&mut self, cleaned: #form_cleaned_name) {
+                    #(#form_apply)*
+                }
+            },
+            quote! {
+                #[allow(missing_docs)]
+                impl djangors_orm::ModelForm for #struct_name_ident {
+                    type FormCleaned = #form_cleaned_name;
+                    fn validate_form(data: &std::collections::HashMap<String, String>) -> Result<Self::FormCleaned, djangors_orm::djangors_forms::FormErrors> { Self::validate_form(data) }
+                    fn from_cleaned_form(cleaned: Self::FormCleaned) -> Self { Self::from_cleaned_form(cleaned) }
+                    fn apply_cleaned_form(&mut self, cleaned: Self::FormCleaned) { Self::apply_cleaned_form(self, cleaned) }
+                }
+            },
+        )
+    };
+
+    let json_methods_tok = if runtime_json {
+        quote! {}
+    } else {
+        quote! {
+            fn write_json(&self, buf: &mut Vec<u8>) {
+                #(#write_json_stmts)*
+                buf.push(b'}');
+            }
+
+            fn write_json_filtered(&self, buf: &mut Vec<u8>, include: &mut dyn FnMut(&'static str) -> bool) {
+                buf.push(b'{');
+                let mut first = true;
+                #(#write_json_filtered_stmts)*
+                buf.push(b'}');
+            }
+        }
+    };
+
     Ok(quote! {
-        #[allow(missing_docs)]
-        #[derive(Debug)]
-        pub struct #form_cleaned_name { #(pub #form_idents: #form_types),* }
+        #form_struct_tok
 
         #[allow(missing_docs)]
         impl #struct_name_ident {
-            pub fn validate_form(data: &std::collections::HashMap<String, String>) -> Result<#form_cleaned_name, djangors_orm::djangors_forms::FormErrors> {
-                use djangors_orm::djangors_forms::FormField;
-                let mut errors = djangors_orm::djangors_forms::FormErrors::new();
-                #(let #form_val_idents = match (#form_validators).clean(data.get(#form_names).map(String::as_str)) { Ok(v) => Some(v), Err(e) => { for m in e.0 { errors.add_field_error(#form_names, m); } None } };)*
-                if !errors.is_empty() { return Err(errors); }
-                Ok(#form_cleaned_name { #(#form_idents: #form_val_idents.unwrap()),* })
-            }
-
-            pub fn from_cleaned_form(cleaned: #form_cleaned_name) -> Self {
-                Self { #(#form_construct),* #(,#m2m_construct)* }
-            }
-
-            pub fn apply_cleaned_form(&mut self, cleaned: #form_cleaned_name) {
-                #(#form_apply)*
-            }
+            #form_inherent_methods_tok
 
             pub fn meta() -> &'static djangors_orm::ModelMeta {
-                static META: std::sync::OnceLock<djangors_orm::ModelMeta> = std::sync::OnceLock::new();
-                META.get_or_init(|| djangors_orm::ModelMeta {
+                static META: djangors_orm::ModelMeta = djangors_orm::ModelMeta {
                     struct_name: #struct_name,
                     app_label: #app_label,
                     table_name: #table_name,
@@ -1415,24 +1469,29 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                     indexes: #indexes_tok,
                     unique_together: #unique_together_tok,
                     ordering: #ordering_tok,
-                })
+                };
+                &META
             }
 
             pub fn pre_save_signal() -> &'static djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> {
-                static SIGNAL: std::sync::OnceLock<djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload>> = std::sync::OnceLock::new();
-                SIGNAL.get_or_init(djangors_orm::signals::ModelSignal::new)
+                static SIGNAL: djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> =
+                    djangors_orm::signals::ModelSignal::new();
+                &SIGNAL
             }
             pub fn post_save_signal() -> &'static djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> {
-                static SIGNAL: std::sync::OnceLock<djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload>> = std::sync::OnceLock::new();
-                SIGNAL.get_or_init(djangors_orm::signals::ModelSignal::new)
+                static SIGNAL: djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> =
+                    djangors_orm::signals::ModelSignal::new();
+                &SIGNAL
             }
             pub fn pre_delete_signal() -> &'static djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> {
-                static SIGNAL: std::sync::OnceLock<djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload>> = std::sync::OnceLock::new();
-                SIGNAL.get_or_init(djangors_orm::signals::ModelSignal::new)
+                static SIGNAL: djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> =
+                    djangors_orm::signals::ModelSignal::new();
+                &SIGNAL
             }
             pub fn post_delete_signal() -> &'static djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> {
-                static SIGNAL: std::sync::OnceLock<djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload>> = std::sync::OnceLock::new();
-                SIGNAL.get_or_init(djangors_orm::signals::ModelSignal::new)
+                static SIGNAL: djangors_orm::signals::ModelSignal<djangors_orm::signals::ModelSignalPayload> =
+                    djangors_orm::signals::ModelSignal::new();
+                &SIGNAL
             }
 
             /// Construct Self from a database row, reading each field by its column name.
@@ -1447,56 +1506,66 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
             /// This is INSERT-only (i.e. always creates a new row). Fields with `auto`
             /// set to true are ignored during insertion and populated by the database.
             /// Returns a new instance populated from the inserted database row.
-            pub async fn save(&self, db: &djangors_orm::djangors_db::Database) -> Result<Self, djangors_orm::OrmError> {
-                let save_cols: Vec<&str> = vec![#(#save_cols_vec),*];
-                let mut bind_values = Vec::new();
-                #(#save_bind_stmts)*
-                let row = djangors_orm::runtime::insert_model(
+            pub fn save<'a>(
+                &self,
+                db: &'a djangors_orm::djangors_db::Database,
+            ) -> djangors_orm::runtime::ModelFuture<'a, Self> {
+                static SAVE_COLS: &[&str] = &[#(#save_cols_vec),*];
+                let bind_values = match (|| -> Result<Vec<djangors_orm::BindValue>, djangors_orm::OrmError> {
+                    let mut bind_values = Vec::with_capacity(SAVE_COLS.len());
+                    #(#save_bind_stmts)*
+                    Ok(bind_values)
+                })() {
+                    Ok(vals) => vals,
+                    Err(err) => return djangors_orm::runtime::ready_err(err),
+                };
+                djangors_orm::runtime::save_model_boxed::<Self>(
                     #table_name,
-                    &save_cols,
-                    &bind_values,
+                    SAVE_COLS,
+                    bind_values,
                     db,
                     Self::pre_save_signal(),
+                    Self::post_save_signal(),
                     djangors_orm::Model::field_values(self),
+                    Self::from_row,
+                    <Self as djangors_orm::Model>::field_values,
                 )
-                .await?;
-                let saved = Self::from_row(&row)?;
-                Self::post_save_signal().send(djangors_orm::Model::field_values(&saved)).await;
-                Ok(saved)
             }
 
             /// Update an existing row in the database.
             ///
             /// Every non-primary-key column is set to the instance's current field values,
             /// matching on the primary key. Returns `OrmError::NotFound` if no row was updated.
-            pub async fn update(&self, db: &djangors_orm::djangors_db::Database) -> Result<(), djangors_orm::OrmError> {
-                let update_cols: Vec<&str> = vec![#(#update_cols_vec),*];
-                let mut bind_values = Vec::new();
-                #(#update_bind_stmts)*
-                djangors_orm::runtime::update_model(
+            pub fn update<'a>(
+                &self,
+                db: &'a djangors_orm::djangors_db::Database,
+            ) -> djangors_orm::runtime::ModelFuture<'a, ()> {
+                static UPDATE_COLS: &[&str] = &[#(#update_cols_vec),*];
+                let bind_values = match (|| -> Result<Vec<djangors_orm::BindValue>, djangors_orm::OrmError> {
+                    let mut bind_values = Vec::with_capacity(UPDATE_COLS.len() + 1);
+                    #(#update_bind_stmts)*
+                    Ok(bind_values)
+                })() {
+                    Ok(vals) => vals,
+                    Err(err) => return djangors_orm::runtime::ready_err(err),
+                };
+                djangors_orm::runtime::update_model_boxed(
                     #table_name,
                     Self::meta().struct_name,
-                    &update_cols,
+                    UPDATE_COLS,
                     #pk_col_str,
-                    &bind_values,
+                    bind_values,
                     db,
                     Self::pre_save_signal(),
                     Self::post_save_signal(),
                     djangors_orm::Model::field_values(self),
                 )
-                .await
             }
 
             #delete_methods
         }
 
-        #[allow(missing_docs)]
-        impl djangors_orm::ModelForm for #struct_name_ident {
-            type FormCleaned = #form_cleaned_name;
-            fn validate_form(data: &std::collections::HashMap<String, String>) -> Result<Self::FormCleaned, djangors_orm::djangors_forms::FormErrors> { Self::validate_form(data) }
-            fn from_cleaned_form(cleaned: Self::FormCleaned) -> Self { Self::from_cleaned_form(cleaned) }
-            fn apply_cleaned_form(&mut self, cleaned: Self::FormCleaned) { Self::apply_cleaned_form(self, cleaned) }
-        }
+        #form_trait_impl_tok
 
         #[allow(missing_docs)]
         impl djangors_orm::Model for #struct_name_ident {
@@ -1516,17 +1585,7 @@ pub fn expand_derive_model(input: DeriveInput) -> syn::Result<TokenStream> {
                 ]
             }
 
-            fn write_json(&self, buf: &mut Vec<u8>) {
-                #(#write_json_stmts)*
-                buf.push(b'}');
-            }
-
-            fn write_json_filtered(&self, buf: &mut Vec<u8>, include: &mut dyn FnMut(&'static str) -> bool) {
-                buf.push(b'{');
-                let mut first = true;
-                #(#write_json_filtered_stmts)*
-                buf.push(b'}');
-            }
+            #json_methods_tok
 
             #objects_override
 

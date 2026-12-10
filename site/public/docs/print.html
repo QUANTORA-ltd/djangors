@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ab02524b.js";
+            window.path_to_searchindex_js = "searchindex-bbe89dd6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-805d447c.js"></script>
@@ -2920,6 +2920,8 @@ binary with <code>DJANGORS_RUN_COMMAND=&lt;my-command&gt;</code>, matching funct
 <h2 id="fast-testing-linear-migrations--ci-scaffolding"><a class="header" href="#fast-testing-linear-migrations--ci-scaffolding">Fast Testing, Linear Migrations &amp; CI Scaffolding</a></h2>
 <ul>
 <li><strong><code>dj test [--workers &lt;N&gt;] [--sqlite | --postgres] [--fast] [--no-nextest] [--junit &lt;path&gt;] [ARGS...]</code></strong>: Auto-detects <code>cargo-nextest</code> (falling back to <code>cargo test</code>) and Linux container cgroup CPU limits so CI containers do not over-spawn workers. <code>--fast</code> enables <code>target/fast-dev</code>, <code>wild</code>/<code>mold</code>, Cranelift, and <code>fast-dev</code> dynamic linking.</li>
+<li><strong><code>dj check-types [-p &lt;crate&gt;] [--watch] [--all-targets] [--fast]</code></strong>: Runs crate-scoped <code>cargo check --message-format=short</code>; with <code>--watch</code>, checks only the workspace crate owning the edited <code>.rs</code> file.</li>
+<li><strong><code>dj db snapshot save|restore|list|drop|prune</code></strong>: Instant local PostgreSQL database checkpoints via <code>CREATE DATABASE ... TEMPLATE</code> (<code>STRATEGY = FILE_COPY</code>) and <code>DROP DATABASE ... WITH (FORCE)</code>.</li>
 <li><strong><code>dj makemigrations --check-linear</code></strong>: Fails with diagnostics if <code>migrations/</code> has duplicate numeric prefixes, missing <code>-- dependencies:</code>, or more than one terminal head.</li>
 <li><strong><code>dj new &lt;name&gt; [--starter minimal|api|htmx|inertia|saas] [--ci circleci|github]</code></strong>: Scaffolds <code>.config/nextest.toml</code> for every project and optional <code>.circleci/config.yml</code> or <code>.github/workflows/ci.yml</code> workflows.</li>
 </ul>
@@ -3159,7 +3161,14 @@ let service = MiddlewareStack::new(Router::new(), true)
 <span class="boring">}</span></code></pre>
 <ul>
 <li>Split large projects into independent Cargo workspace crates with <code>dj new-app billing --crate</code> (<code>apps/billing/</code>), so editing one app does not recompile models or views in unrelated apps.</li>
-<li>Inside <code>djangors-orm</code> and <code>#[derive(Model)]</code>, <code>QuerySet&lt;T&gt;</code> and <code>save</code>/<code>update</code>/<code>delete</code>/<code>restore</code> delegate to non-generic <code>QuerySetInner</code> and <code>djangors_orm::runtime</code> helpers compiled once in <code>djangors-orm</code>.</li>
+<li>Inside <code>djangors-orm</code> and <code>#[derive(Model)]</code>, <code>QuerySet&lt;T&gt;</code> and <code>save</code>/<code>update</code>/<code>delete</code>/<code>restore</code> delegate to non-generic <code>QuerySetInner</code> and <code>djangors_orm::runtime</code> boxed-future helpers compiled once in <code>djangors-orm</code>.</li>
+</ul>
+<h3 id="4-faster-typechecking-djangorslean-djangorstest_only--dj-check-types---watch"><a class="header" href="#4-faster-typechecking-djangorslean-djangorstest_only--dj-check-types---watch">4. Faster Typechecking (<code>#[djangors(lean)]</code>, <code>#[djangors(test_only)]</code>, &amp; <code>dj check-types --watch</code>)</a></h3>
+<ul>
+<li><strong><code>#[djangors(lean)]</code></strong> on <code>#[derive(Model)]</code> skips generating <code>&lt;Model&gt;FormCleaned</code> / <code>ModelForm</code> (<code>no_form</code>) and per-field <code>write_json</code> codegen (<code>runtime_json</code>), shrinking generated AST per API model.</li>
+<li><strong><code>const</code> <code>ModelMeta</code> &amp; signals</strong>: <code>#[derive(Model)]</code> emits <code>static META</code> and <code>static SIGNAL</code> directly via <code>const fn</code> with zero <code>OnceLock</code> closures and zero per-model <code>async fn</code> state machines.</li>
+<li><strong><code>#[djangors(test_only)]</code></strong> on <code>#[derive(Factory)]</code> gates the generated <code>&lt;Model&gt;Factory</code> builder behind <code>#[cfg(test)]</code> so normal <code>cargo check</code> skips factory codegen.</li>
+<li><strong><code>dj check-types --watch [--fast]</code></strong>: Watches <code>.rs</code> changes and runs <code>cargo check --message-format=short -p &lt;owning-crate&gt;</code> for sub-second crate-scoped typechecks.</li>
 </ul>
 <blockquote>
 <p><strong>Tip:</strong> See <a href="#keeping-binaries-and-target-small">Deployment</a> for production Docker multi-stage builds and <code>dj check --deploy</code>.</p>
@@ -9390,6 +9399,15 @@ resp.assert_json_value(&amp;serde_json::json!({ "status": "created" }));
 <li><strong>Fast test password hashing</strong> (<code>djangors-auth</code>): <code>FastTestHasher</code>, <code>Argon2Hasher::low_cost_for_tests()</code>, and <code>test_password_hash()</code> (computes a valid <code>$argon2id$</code> hash for <code>TEST_PASSWORD</code> once per process).</li>
 <li><strong>Deterministic fakes</strong>: <code>FakeClock</code> (<code>advance</code>, <code>rewind</code>, <code>set</code>), <code>TestOutbox&lt;T&gt;</code> (<code>assert_len</code>, <code>assert_any</code>), <code>TestHttpSink</code> (<code>assert_called</code>, <code>assert_not_called</code>), and <code>djangors_mail::InMemoryBackend</code> (<code>assert_sent_count</code>, <code>assert_sent_to</code>, <code>last_message</code>, <code>clear</code>).</li>
 <li><strong>Fast test runner CLI</strong>: <code>dj test --workers 4 --sqlite --fast --junit junit.xml</code> auto-detects <code>cargo-nextest</code> and Linux container cgroup v2/v1 CPU limits so CI containers do not OOM.</li>
+</ul>
+<hr>
+<h2 id="5-content-addressed-postgresql-snapshots--persistent-worker-dbs"><a class="header" href="#5-content-addressed-postgresql-snapshots--persistent-worker-dbs">5. Content-Addressed PostgreSQL Snapshots &amp; Persistent Worker DBs</a></h2>
+<p>When running against PostgreSQL (<code>TEST_BACKEND=postgres</code>), Djangors avoids re-running migrations or dropping/recreating databases for every test:</p>
+<ul>
+<li><strong><code>PgSnapshot::from_migrations_dir</code> &amp; <code>PgSnapshot::chain</code></strong>: Hashes your <code>migrations/</code> directory with SHA-256 (<code>fingerprint_dir</code>), builds <code>djangors_snap_&lt;hash&gt;</code> once under an advisory lock (<code>IS_TEMPLATE = true</code>, <code>ALLOW_CONNECTIONS = false</code>, <code>synchronous_commit = off</code>), and prunes stale snapshots automatically.</li>
+<li><strong>Per-worker cloned DBs (<code>PgSnapshot::worker_db</code> &amp; <code>#[djangors_test::test(schema = ...)]</code>)</strong>: Clones with <code>STRATEGY = FILE_COPY</code> (PG 15+, with automatic <code>55006</code> backoff) into <code>djangors_w_&lt;worker&gt;_&lt;hash&gt;</code>. Warm test runs reuse the existing worker DB with <strong>zero migrations and zero <code>CREATE DATABASE</code></strong>, wrapping each test in O(1) <code>TestTransaction</code> rollback.</li>
+<li><strong>Dirty-table-only reset (<code>TestDatabase::reset_fast</code>)</strong>: For multi-connection tests that must <code>COMMIT</code>, queries <code>pg_stat_user_tables</code> and runs <code>TRUNCATE TABLE ... RESTART IDENTITY CASCADE</code> on only the tables that were written.</li>
+<li><strong>CI <code>tmpfs</code> tip</strong>: Mounting PostgreSQL <code>PGDATA</code> on <code>/dev/shm</code> in CI eliminates disk fsync overhead on template clones and commits.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="deployment"><a class="header" href="#deployment">Deployment</a></h1>

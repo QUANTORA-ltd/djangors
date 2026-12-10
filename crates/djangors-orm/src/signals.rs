@@ -40,7 +40,7 @@ impl<T: Clone + Send + Sync + 'static> Default for ModelSignal<T> {
 
 impl<T: Clone + Send + Sync + 'static> ModelSignal<T> {
     /// Create a new, empty signal.
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             subscribers: RwLock::new(Vec::new()),
         }

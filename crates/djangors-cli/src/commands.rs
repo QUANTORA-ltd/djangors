@@ -1199,6 +1199,22 @@ pub(crate) fn format_doctor_report(
         }
     }
 
+    lines.push(String::new());
+    lines.push("PostgreSQL & Typechecking Tips:".to_string());
+    lines.push("  TIP:  mark API-only models with `#[djangors(lean)]` to skip Form + per-field JSON codegen".to_string());
+    lines.push(
+        "  TIP:  run `dj check-types --watch` for ~200ms crate-scoped typechecks on save"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  use `dj db snapshot save|restore` for instant local PostgreSQL checkpoints"
+            .to_string(),
+    );
+    lines.push(
+        "  TIP:  in CI, mount PostgreSQL PGDATA on `tmpfs` (/dev/shm) for faster test clones"
+            .to_string(),
+    );
+
     lines.join("\n")
 }
 
@@ -3635,6 +3651,304 @@ pub fn rotate_encryption_keys(
     if !status.success() {
         return Err("encryption key rotation command failed".to_string());
     }
+    Ok(())
+}
+
+/// Walks upward from `changed_path` toward `workspace_root` to find the nearest
+/// `Cargo.toml` declaring `[package] name = "..."`.
+pub(crate) fn find_owning_workspace_package(
+    changed_path: &Path,
+    workspace_root: &Path,
+) -> Option<String> {
+    let abs_root = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut cur = if changed_path.is_dir() {
+        changed_path.to_path_buf()
+    } else {
+        changed_path.parent()?.to_path_buf()
+    };
+    if let Ok(c) = cur.canonicalize() {
+        cur = c;
+    }
+
+    loop {
+        let manifest_path = cur.join("Cargo.toml");
+        if manifest_path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&manifest_path) {
+                if let Ok(doc) = toml::from_str::<toml::Value>(&content) {
+                    if let Some(name) = doc
+                        .get("package")
+                        .and_then(|p| p.get("name"))
+                        .and_then(|n| n.as_str())
+                    {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+        }
+        if cur == abs_root || !cur.starts_with(&abs_root) {
+            break;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+/// Builds a `cargo check` command for `dj check-types`.
+pub(crate) fn build_check_types_command(
+    packages: &[String],
+    all_targets: bool,
+    fast: bool,
+    toolchain: &FastDevToolchain,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.args(["check", "--message-format=short"]);
+    for pkg in packages {
+        cmd.args(["-p", pkg]);
+    }
+    if all_targets {
+        cmd.arg("--all-targets");
+    }
+    if fast {
+        cmd.env("CARGO_TARGET_DIR", "target/fast-dev");
+        if toolchain.has_sccache {
+            cmd.env("RUSTC_WRAPPER", "sccache");
+        }
+    }
+    cmd
+}
+
+/// Runs fast crate-scoped `cargo check` (`dj check-types`), with optional `--watch` mode.
+pub fn check_types(
+    packages: &[String],
+    watch: bool,
+    all_targets: bool,
+    fast: bool,
+) -> Result<(), String> {
+    let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
+    let toolchain = detect_fast_dev_toolchain(&manifest);
+
+    let run_check = |pkgs: &[String]| -> Result<(), String> {
+        let mut cmd = build_check_types_command(pkgs, all_targets, fast, &toolchain);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to execute cargo check: {e}"))?;
+        if !status.success() {
+            return Err("typecheck failed".to_string());
+        }
+        Ok(())
+    };
+
+    if !watch {
+        return run_check(packages);
+    }
+
+    let _ = run_check(packages);
+    println!("[dj check-types] watching for Rust file changes...");
+
+    use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = RecommendedWatcher::new(tx, Config::default())
+        .map_err(|e| format!("failed to initialize file watcher: {e}"))?;
+    watcher
+        .watch(Path::new("."), RecursiveMode::Recursive)
+        .map_err(|e| format!("failed to watch workspace: {e}"))?;
+
+    let workspace_root =
+        std::env::current_dir().map_err(|e| format!("failed to resolve current directory: {e}"))?;
+
+    while let Ok(first_event) = rx.recv() {
+        std::thread::sleep(Duration::from_millis(150));
+        let mut events = vec![first_event];
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+
+        let mut target_pkgs: Vec<String> = Vec::new();
+        let mut any_rs_change = false;
+        for res in events {
+            let Ok(event) = res else {
+                continue;
+            };
+            for path in event.paths {
+                let s = path.to_string_lossy();
+                if s.contains("/target/") || s.contains("/.git/") || s.contains("\\target\\") {
+                    continue;
+                }
+                if path.extension().is_some_and(|e| e == "rs")
+                    || path.file_name().is_some_and(|n| n == "Cargo.toml")
+                {
+                    any_rs_change = true;
+                    if let Some(pkg) = find_owning_workspace_package(&path, &workspace_root) {
+                        if !target_pkgs.contains(&pkg) {
+                            target_pkgs.push(pkg);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !any_rs_change {
+            continue;
+        }
+        let effective = if !packages.is_empty() {
+            packages.to_vec()
+        } else {
+            target_pkgs
+        };
+        let label = if effective.is_empty() {
+            "workspace".to_string()
+        } else {
+            effective.join(", ")
+        };
+        println!("[dj check-types] checking {label}...");
+        let _ = run_check(&effective);
+    }
+
+    Ok(())
+}
+
+fn resolve_postgres_url(database_url: Option<&str>) -> Result<String, String> {
+    let url = match database_url {
+        Some(u) if !u.trim().is_empty() => u.to_string(),
+        _ => std::env::var("DATABASE_URL")
+            .map_err(|_| "DATABASE_URL environment variable is not set".to_string())?,
+    };
+    if !matches!(
+        djangors_db::Dialect::from_url(&url),
+        djangors_db::Dialect::Postgres
+    ) {
+        return Err("dj db snapshot requires a PostgreSQL DATABASE_URL".to_string());
+    }
+    Ok(url)
+}
+
+fn resolve_snapshot_db_name(prefix: &str, name: &str) -> Result<String, String> {
+    if name.starts_with(djangors_db::snapshot::USER_SNAPSHOT_PREFIX)
+        || name.starts_with(djangors_db::snapshot::SNAPSHOT_PREFIX)
+        || name.starts_with(djangors_db::snapshot::WORKER_DB_PREFIX)
+    {
+        djangors_db::snapshot::validate_pg_ident(name).map_err(|e| e.to_string())?;
+        return Ok(name.to_string());
+    }
+    djangors_db::snapshot::snapshot_db_name(prefix, name).map_err(|e| e.to_string())
+}
+
+/// Saves the active PostgreSQL database as a reusable template snapshot (`dj db snapshot save`).
+pub async fn db_snapshot_save(
+    name: &str,
+    force: bool,
+    database_url: Option<&str>,
+) -> Result<(), String> {
+    let url = resolve_postgres_url(database_url)?;
+    let source_db = djangors_db::snapshot::extract_db_name(&url)
+        .ok_or_else(|| "DATABASE_URL does not contain a database name".to_string())?;
+    let snap_db = djangors_db::snapshot::save_named_snapshot(&url, &source_db, name, force)
+        .await
+        .map_err(|e| e.to_string())?;
+    println!("[dj db snapshot] saved {source_db} -> {snap_db}");
+    Ok(())
+}
+
+/// Restores the active PostgreSQL database from a saved snapshot (`dj db snapshot restore`).
+pub async fn db_snapshot_restore(name: &str, database_url: Option<&str>) -> Result<(), String> {
+    let url = resolve_postgres_url(database_url)?;
+    let target_db = djangors_db::snapshot::extract_db_name(&url)
+        .ok_or_else(|| "DATABASE_URL does not contain a database name".to_string())?;
+    let normalized = name
+        .strip_prefix(djangors_db::snapshot::USER_SNAPSHOT_PREFIX)
+        .unwrap_or(name);
+    djangors_db::snapshot::restore_named_snapshot(&url, &target_db, normalized)
+        .await
+        .map_err(|e| e.to_string())?;
+    println!("[dj db snapshot] restored {target_db} from {name}");
+    Ok(())
+}
+
+/// Lists saved PostgreSQL snapshots (`dj db snapshot list`).
+pub async fn db_snapshot_list(all: bool, database_url: Option<&str>) -> Result<(), String> {
+    let url = resolve_postgres_url(database_url)?;
+    let prefixes: &[&str] = if all {
+        &[
+            djangors_db::snapshot::USER_SNAPSHOT_PREFIX,
+            djangors_db::snapshot::SNAPSHOT_PREFIX,
+            djangors_db::snapshot::WORKER_DB_PREFIX,
+        ]
+    } else {
+        &[djangors_db::snapshot::USER_SNAPSHOT_PREFIX]
+    };
+    let mut found = Vec::new();
+    for prefix in prefixes {
+        let mut items = djangors_db::snapshot::list_snapshots(&url, prefix)
+            .await
+            .map_err(|e| e.to_string())?;
+        found.append(&mut items);
+    }
+    if found.is_empty() {
+        println!("[dj db snapshot] no snapshots found");
+        return Ok(());
+    }
+    for snap in found {
+        let size_mb = snap
+            .size_bytes
+            .map(|b| format!("{:.2} MB", b as f64 / (1024.0 * 1024.0)))
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "{}  (template={}, size={})",
+            snap.name, snap.is_template, size_mb
+        );
+    }
+    Ok(())
+}
+
+/// Drops a PostgreSQL snapshot (`dj db snapshot drop`).
+pub async fn db_snapshot_drop(name: &str, database_url: Option<&str>) -> Result<(), String> {
+    let url = resolve_postgres_url(database_url)?;
+    let db_name = resolve_snapshot_db_name(djangors_db::snapshot::USER_SNAPSHOT_PREFIX, name)?;
+    djangors_db::snapshot::drop_snapshot(&url, &db_name)
+        .await
+        .map_err(|e| e.to_string())?;
+    println!("[dj db snapshot] dropped {db_name}");
+    Ok(())
+}
+
+/// Prunes stale PostgreSQL snapshots (`dj db snapshot prune`).
+pub async fn db_snapshot_prune(
+    keep: &[String],
+    all: bool,
+    database_url: Option<&str>,
+) -> Result<(), String> {
+    let url = resolve_postgres_url(database_url)?;
+    let prefixes: &[&str] = if all {
+        &[
+            djangors_db::snapshot::SNAPSHOT_PREFIX,
+            djangors_db::snapshot::WORKER_DB_PREFIX,
+        ]
+    } else {
+        &[djangors_db::snapshot::USER_SNAPSHOT_PREFIX]
+    };
+    let mut keep_resolved = Vec::with_capacity(keep.len());
+    for k in keep {
+        keep_resolved.push(resolve_snapshot_db_name(
+            djangors_db::snapshot::USER_SNAPSHOT_PREFIX,
+            k,
+        )?);
+    }
+    let keep_refs: Vec<&str> = keep_resolved.iter().map(String::as_str).collect();
+    let mut total_dropped = Vec::new();
+    for prefix in prefixes {
+        let mut dropped = djangors_db::snapshot::prune_snapshots(&url, prefix, &keep_refs)
+            .await
+            .map_err(|e| e.to_string())?;
+        total_dropped.append(&mut dropped);
+    }
+    println!(
+        "[dj db snapshot] pruned {} snapshot(s)",
+        total_dropped.len()
+    );
     Ok(())
 }
 
