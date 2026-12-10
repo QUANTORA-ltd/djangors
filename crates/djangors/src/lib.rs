@@ -92,5 +92,10 @@ pub use djangors_staticfiles as staticfiles;
 #[cfg(feature = "template")]
 pub use djangors_template as template;
 
+/// Forces dynamic linking of the Djangors dependency graph in development builds.
+#[cfg(feature = "dynamic_linking")]
+#[allow(unused_imports)]
+use djangors_dylib as _;
+
 #[cfg(test)]
 mod tests;

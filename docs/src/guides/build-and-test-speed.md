@@ -257,4 +257,46 @@ Run it manually or via a `systemd --user` timer every 15 minutes:
 ./scripts/trim-target.sh 4096
 ```
 
+---
+
+## 9. Djangors v1.2 Fast-Compilation Architecture
+
+Djangors 1.2 attacks Rust's two main inner-loop bottlenecks—**LLVM monomorphization** and **static re-linking**—so warm edit-save-reload cycles feel near-instant while `--release` still produces a single ~4–11 MiB static binary:
+
+### 1. Dynamic Linking in Dev (`djangors-dylib` / `dynamic_linking`)
+
+Enable `dynamic_linking` only in a dev feature (never in `--release`):
+
+```toml
+[dependencies]
+djangors = { version = "1.2.0", default-features = false, features = ["web"] }
+
+[features]
+fast-dev = ["djangors/dynamic_linking"]
+```
+
+Or pick a lean preset (`web` for SQLite + templates + auth + forms + sessions + staticfiles; `api` for Postgres + migrations + REST + auth) instead of all 26 default batteries.
+
+### 2. `dj run --fast`, Instant Template Reload, & `dj doctor`
+
+- **`dj run`** uses OS file-system events (`notify`), builds only `--bin <package>` (skipping `src/bin/seed.rs`), and reloads `templates/` + `static/` edits over WebSockets in milliseconds without invoking Cargo (`TemplateEngine` automatically clears its template cache when `DJANGORS_LIVERELOAD_PORT` is set).
+- **`dj run --fast`** auto-enables `fast-dev` / `djangors/dynamic_linking`, `wild` or `mold` if installed, and nightly `rustc-codegen-cranelift` inside an isolated `CARGO_TARGET_DIR=target/fast-dev` so your normal `cargo test` and `rust-analyzer` caches stay warm.
+- **`dj doctor`** inspects your local linker, Cranelift, `sccache`, and `Cargo.toml` settings and prints exact commands for any missing speedup.
+
+### 3. Type-Erased Middleware (`MiddlewareStack`) & Workspace App Crates (`dj new-app --crate`)
+
+- Use `djangors_core::MiddlewareStack` to erase Tower layer types at every `.layer(...)` call instead of nesting deep generic `Future` types:
+
+```rust,illustrative
+use djangors_core::{MiddlewareStack, Router};
+use djangors_core::middleware::{request_id_layer, security_headers_layer};
+
+let service = MiddlewareStack::new(Router::new(), true)
+    .layer(security_headers_layer())
+    .layer(request_id_layer());
+```
+
+- Split large projects into independent Cargo workspace crates with `dj new-app billing --crate` (`apps/billing/`), so editing one app does not recompile models or views in unrelated apps.
+- Inside `djangors-orm` and `#[derive(Model)]`, `QuerySet<T>` and `save`/`update`/`delete`/`restore` delegate to non-generic `QuerySetInner` and `djangors_orm::runtime` helpers compiled once in `djangors-orm`.
+
 > **Tip:** See [Deployment](deployment.md#keeping-binaries-and-target-small) for production Docker multi-stage builds and `dj check --deploy`.

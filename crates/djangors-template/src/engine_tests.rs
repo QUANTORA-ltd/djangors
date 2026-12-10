@@ -955,3 +955,38 @@ fn test_extended_django_filters() {
         "Alice:25;Bob:30;Carol:40;"
     );
 }
+
+#[test]
+fn test_template_engine_auto_reload_picks_up_disk_edits() {
+    let dir = create_temp_template_dir();
+    let tpl_path = dir.path().join("page.html");
+    fs::write(&tpl_path, "<h1>v1 {{ name }}</h1>").unwrap();
+
+    let reload_engine = TemplateEngine::new(vec![dir.path().to_path_buf()])
+        .unwrap()
+        .with_auto_reload(true);
+    let cached_engine = TemplateEngine::new(vec![dir.path().to_path_buf()])
+        .unwrap()
+        .with_auto_reload(false);
+
+    let ctx = minijinja::context! { name => "world" };
+    assert_eq!(
+        reload_engine.render("page.html", &ctx).unwrap(),
+        "<h1>v1 world</h1>"
+    );
+    assert_eq!(
+        cached_engine.render("page.html", &ctx).unwrap(),
+        "<h1>v1 world</h1>"
+    );
+
+    fs::write(&tpl_path, "<h1>v2 {{ name }}</h1>").unwrap();
+
+    assert_eq!(
+        reload_engine.render("page.html", &ctx).unwrap(),
+        "<h1>v2 world</h1>"
+    );
+    assert_eq!(
+        cached_engine.render("page.html", &ctx).unwrap(),
+        "<h1>v1 world</h1>"
+    );
+}

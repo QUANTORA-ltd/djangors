@@ -45,8 +45,9 @@ fn test_parse_run_with_port() {
     let args = vec!["dj", "run", "--port", "9000"];
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
-        Commands::Run { port } => {
+        Commands::Run { port, fast } => {
             assert_eq!(port, 9000);
+            assert!(!fast);
         }
         _ => panic!("Expected Commands::Run"),
     }
@@ -57,8 +58,9 @@ fn test_parse_run_default_port() {
     let args = vec!["dj", "run"];
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
-        Commands::Run { port } => {
+        Commands::Run { port, fast } => {
             assert_eq!(port, 8000);
+            assert!(!fast);
         }
         _ => panic!("Expected Commands::Run"),
     }
@@ -397,4 +399,34 @@ fn test_parse_rotate_encryption_keys_custom_batch() {
         }
         _ => panic!("Expected Commands::RotateEncryptionKeys"),
     }
+}
+
+#[test]
+fn test_parse_run_with_fast_flag() {
+    let cli = Cli::try_parse_from(["dj", "run", "--port", "9000", "--fast"]).unwrap();
+    match cli.command {
+        Commands::Run { port, fast } => {
+            assert_eq!(port, 9000);
+            assert!(fast);
+        }
+        _ => panic!("Expected Commands::Run"),
+    }
+}
+
+#[test]
+fn test_parse_new_app_crate_flag() {
+    let cli = Cli::try_parse_from(["dj", "new-app", "billing", "--crate"]).unwrap();
+    match cli.command {
+        Commands::NewApp { name, as_crate } => {
+            assert_eq!(name, "billing");
+            assert!(as_crate);
+        }
+        _ => panic!("Expected Commands::NewApp"),
+    }
+}
+
+#[test]
+fn test_parse_doctor() {
+    let cli = Cli::try_parse_from(["dj", "doctor"]).unwrap();
+    assert!(matches!(cli.command, Commands::Doctor));
 }

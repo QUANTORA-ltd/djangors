@@ -1370,6 +1370,144 @@ fn test_new_with_starter_api_htmx_inertia_saas() {
     assert!(saas_main.contains("AdminSite"));
     assert!(saas_main.contains("HealthChecks::new()"));
     assert!(saas_html.contains("my_saas"));
+    assert!(saas_cargo.contains("default-features = false"));
+    assert!(saas_cargo.contains("fast-dev = [\"djangors/dynamic_linking\"]"));
+    for cargo_toml in [&api_cargo, &htmx_cargo, &inertia_cargo, &saas_cargo] {
+        assert!(
+            !cargo_toml.contains("features = [\"full\"]"),
+            "starter should not enable tokio full: {cargo_toml}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_add_workspace_member_to_manifest() {
+    let single = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let with_ws = add_workspace_member_to_manifest(single, "apps/billing").unwrap();
+    assert!(with_ws.contains("[workspace]\nmembers = [\".\", \"apps/billing\"]"));
+
+    let with_second = add_workspace_member_to_manifest(&with_ws, "apps/users").unwrap();
+    assert!(with_second.contains("members = [\".\", \"apps/billing\", \"apps/users\"]"));
+
+    let idempotent = add_workspace_member_to_manifest(&with_second, "apps/users").unwrap();
+    assert_eq!(idempotent, with_second);
+}
+
+#[test]
+fn test_new_app_crate_scaffolds_workspace_member() {
+    let _guard = FS_MUTEX.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("dj_test_new_app_crate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let project_dir = root.join("my_site");
+    new(project_dir.to_str().unwrap()).unwrap();
+
+    let prev_dir = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&project_dir).unwrap();
+    let res = new_app_with_options("billing", true);
+    std::env::set_current_dir(&prev_dir).unwrap();
+
+    res.unwrap();
+    assert!(project_dir.join("apps/billing/Cargo.toml").exists());
+    assert!(project_dir.join("apps/billing/src/lib.rs").exists());
+    assert!(project_dir.join("apps/billing/src/models.rs").exists());
+    assert!(project_dir.join("apps/billing/src/views.rs").exists());
+    assert!(project_dir.join("apps/billing/src/admin.rs").exists());
+
+    let root_cargo = std::fs::read_to_string(project_dir.join("Cargo.toml")).unwrap();
+    assert!(root_cargo.contains("[workspace]"));
+    assert!(root_cargo.contains("\"apps/billing\""));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_classify_changed_path_separates_assets_and_rust() {
+    assert_eq!(
+        classify_changed_path(Path::new("templates/index.html")),
+        Some(ChangeKind::AssetOnly)
+    );
+    assert_eq!(
+        classify_changed_path(Path::new("static/app.css")),
+        Some(ChangeKind::AssetOnly)
+    );
+    assert_eq!(
+        classify_changed_path(Path::new("src/views.rs")),
+        Some(ChangeKind::RustRebuild)
+    );
+    assert_eq!(
+        classify_changed_path(Path::new("apps/billing/src/views.rs")),
+        Some(ChangeKind::RustRebuild)
+    );
+    assert_eq!(
+        classify_changed_path(Path::new("Cargo.toml")),
+        Some(ChangeKind::RustRebuild)
+    );
+    assert_eq!(classify_changed_path(Path::new("target/debug/app")), None);
+}
+
+#[test]
+fn test_fast_dev_toolchain_command_and_dylib_env() {
+    let manifest = r#"
+[package]
+name = "demo"
+[dependencies]
+djangors = { version = "1.2.0" }
+[features]
+fast-dev = ["djangors/dynamic_linking"]
+"#;
+    assert_eq!(
+        manifest_fast_dev_feature(manifest).as_deref(),
+        Some("fast-dev")
+    );
+
+    let tc = FastDevToolchain {
+        dylib_feature: Some("fast-dev".to_string()),
+        linker: Some("wild"),
+        has_cranelift: false,
+        has_sccache: false,
+    };
+    let (cmd, target_dir) = build_cargo_command("demo", true, &tc);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        vec!["build", "--bin", "demo", "--features", "fast-dev"]
+    );
+    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+        assert_eq!(target_dir, PathBuf::from("target/fast-dev"));
+    }
+
+    let (env_k, env_v) = dylib_env_for_target(
+        Path::new("target/fast-dev"),
+        Some(Path::new("/usr/lib/rust")),
+        Some("/usr/local/lib"),
+    );
+    assert!(env_k == "LD_LIBRARY_PATH" || env_k == "DYLD_LIBRARY_PATH");
+    assert!(env_v.contains("target/fast-dev/debug/deps"));
+    assert!(env_v.contains("/usr/lib/rust"));
+    assert!(env_v.contains("/usr/local/lib"));
+}
+
+#[test]
+fn test_format_doctor_report_flags_full_tokio() {
+    let tc = FastDevToolchain {
+        dylib_feature: None,
+        linker: Some("mold"),
+        has_cranelift: true,
+        has_sccache: true,
+    };
+    let report = format_doctor_report(
+        &tc,
+        Some("[package]\nname = \"x\"\ntokio = { version = \"1\", features = [\"full\"] }\n"),
+    );
+    assert!(report.contains("mold detected"));
+    assert!(report.contains("OK (nightly rustc-codegen-cranelift installed)"));
+    assert!(report.contains("WARN: tokio uses features = [\"full\"]"));
+    assert!(report.contains("WARN: [profile.dev] missing"));
 }

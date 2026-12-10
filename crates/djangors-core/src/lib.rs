@@ -132,6 +132,7 @@ pub use resilience::{retry, RetryPolicy};
 pub use resilience::{with_timeout, BreakerError, CircuitBreaker, CircuitState, TimedOut};
 pub use response::Response;
 pub use router::Router;
+pub use service::{BoxedHttpService, MiddlewareStack};
 pub use settings::DjangorsSettings;
 pub use sse::{SseEvent, StreamingResponse};
 pub use state::AppState;

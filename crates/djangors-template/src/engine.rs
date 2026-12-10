@@ -18,6 +18,7 @@ pub struct TemplateEngine {
     search_dirs: Arc<Vec<PathBuf>>,
     embedded_sources: Arc<HashMap<String, String>>,
     context_processors: Arc<Mutex<Vec<Arc<dyn ContextProcessor>>>>,
+    auto_reload: bool,
 }
 
 fn register_filters(env: &mut Environment<'static>) {
@@ -182,6 +183,7 @@ impl TemplateEngine {
             search_dirs: dirs,
             embedded_sources: Arc::new(HashMap::new()),
             context_processors: Arc::new(Mutex::new(Vec::new())),
+            auto_reload: std::env::var_os("DJANGORS_LIVERELOAD_PORT").is_some(),
         })
     }
 
@@ -220,7 +222,28 @@ impl TemplateEngine {
             search_dirs: Arc::new(Vec::new()),
             embedded_sources: Arc::new(embedded),
             context_processors: Arc::new(Mutex::new(Vec::new())),
+            auto_reload: false,
         })
+    }
+
+    /// Enable or disable reloading templates from disk on every render.
+    ///
+    /// Enabled automatically by [`TemplateEngine::new`] when running under
+    /// `dj run` (`DJANGORS_LIVERELOAD_PORT` is set), and disabled in production
+    /// or for [`TemplateEngine::from_embedded`].
+    pub fn with_auto_reload(mut self, enabled: bool) -> Self {
+        self.auto_reload = enabled;
+        self
+    }
+
+    fn env_for_render(&self) -> std::borrow::Cow<'_, Environment<'static>> {
+        if self.auto_reload && !self.search_dirs.is_empty() {
+            let mut env = self.env.clone();
+            env.clear_templates();
+            std::borrow::Cow::Owned(env)
+        } else {
+            std::borrow::Cow::Borrowed(&self.env)
+        }
     }
 
     /// Supply the resolver backing `{{ url(...) }}`.
@@ -243,7 +266,8 @@ impl TemplateEngine {
 
     /// Render a template by name with a serializable context.
     pub fn render(&self, name: &str, ctx: impl Serialize) -> Result<String, TemplateError> {
-        let template = self.env.get_template(name).map_err(|e| {
+        let env = self.env_for_render();
+        let template = env.get_template(name).map_err(|e| {
             if e.kind() == minijinja::ErrorKind::TemplateNotFound {
                 TemplateError::NotFound {
                     name: name.to_string(),
@@ -308,7 +332,7 @@ impl TemplateEngine {
             }
         })?;
 
-        self.env
+        self.env_for_render()
             .render_named_str(template_name, &fragment, ctx)
             .map_err(TemplateError::MiniJinja)
     }

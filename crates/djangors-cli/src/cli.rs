@@ -48,6 +48,9 @@ pub enum Commands {
     NewApp {
         /// The name of the new app.
         name: String,
+        /// Scaffold the app as a separate workspace crate under `apps/<name>/` for faster incremental builds.
+        #[arg(long = "crate")]
+        as_crate: bool,
     },
     /// Start the dev server.
     #[command(name = "run")]
@@ -55,7 +58,13 @@ pub enum Commands {
         /// The port to listen on.
         #[arg(long, default_value_t = 8000)]
         port: u16,
+        /// Enable fast dev mode (dynamic linking, Cranelift, wild/mold linker, isolated target/fast-dev).
+        #[arg(long)]
+        fast: bool,
     },
+    /// Inspect local toolchain and Cargo setup for compilation speedups.
+    #[command(name = "doctor")]
+    Doctor,
     /// Check project settings and structure.
     #[command(name = "check")]
     Check {

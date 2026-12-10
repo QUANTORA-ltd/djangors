@@ -5,6 +5,24 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.2.0]
+
+Compilation-speed release bringing Go-like warm edit-save-reload loops, dynamic linking in development, de-monomorphized ORM & middleware internals, and workspace app splitting.
+
+### Added & Changed
+
+- **Bevy-style Dynamic Linking (`djangors-dylib` & `djangors` `dynamic_linking`)**:
+  - Added `crates/djangors-dylib` (`crate-type = ["dylib"]`) and `djangors` `dynamic_linking` feature so development builds link the framework and shared dependencies once as a shared library instead of re-linking them on every edit.
+  - Added lean `djangors` presets (`web`, `api`) and moved `djangors-core` Brotli support behind the `compression-br` feature (enabled in `default`, omitted in `default-features = false` builds).
+- **De-monomorphized ORM & Middleware (`djangors-orm`, `djangors-macros`, `djangors-core`)**:
+  - Extracted non-generic `QuerySetInner` inside `djangors-orm` so query building, SQL compilation, and `DbExecutor` execution are compiled once rather than per-model in user crates.
+  - Added `djangors_orm::runtime` (`insert_model`, `update_model`, `delete_model_hard`, `delete_model_soft`, `restore_model`) and updated `#[derive(Model)]` to emit thin wrappers instead of inline SQL/signal boilerplate.
+  - Added `MiddlewareStack` and `BoxedHttpService` in `djangors-core` to type-erase Tower middleware layers at each `.layer(...)` call.
+- **Instant Template Reload & Fast Dev CLI (`djangors-template`, `djangors-cli`)**:
+  - Added `TemplateEngine::with_auto_reload(bool)` (auto-enabled when `DJANGORS_LIVERELOAD_PORT` is set under `dj run`) so template edits reload from disk without recompiling Rust.
+  - Overhauled `dj run` with OS file watching (`notify`), instant template/static browser live-reload without Cargo rebuilds, `--bin <package>` scoping, automatic `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` setup, and `--fast` mode (auto-detecting `fast-dev`/`dynamic_linking`, `wild`/`mold`, and nightly Cranelift inside isolated `target/fast-dev`).
+  - Added `dj new-app <name> --crate` for isolated workspace app crates under `apps/<name>/`, `dj doctor` for build-speed diagnostics, and trimmed `tokio` features in `dj new` and starter kits.
+
 ## [1.1.1]
 
 Security and patch release adding BREACH-hardened per-request CSRF token masking.
