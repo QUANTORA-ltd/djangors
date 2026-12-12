@@ -1057,6 +1057,55 @@ fn openapi_includes_typed_endpoint_snapshots() {
 }
 
 #[test]
+fn openapi_strips_typed_path_params_from_paths_and_client_args() {
+    let endpoints = vec![djangors_core::EndpointSnapshot {
+        fn_name: "toggle".into(),
+        module_path: "my_app::views".into(),
+        method: "POST".into(),
+        path: "/jobs/{id:i64}/toggle".into(),
+        prefix: None,
+        tag: Some("ops".into()),
+        operation_name: None,
+        summary: Some("Toggle a job".into()),
+        description: None,
+        status: 200,
+        handler_type_name: "my_app::views::toggle".into(),
+        mounted_prefix: Some("/api/v1".into()),
+        mounted_full_path: Some("/api/v1/jobs/{id:i64}/toggle".into()),
+        mounted_app: Some("ops".into()),
+        request_schema: None,
+        query_schema: None,
+        response_schema: None,
+    }];
+    let json = render_openapi_from_snapshots_and_endpoints(
+        &[],
+        &endpoints,
+        false,
+        "API",
+        "1.0.0",
+        "/api",
+        &[],
+    )
+    .unwrap();
+    let spec: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let op = &spec["paths"]["/api/v1/jobs/{id}/toggle"]["post"];
+    assert!(op.is_object(), "typed key must be normalized: {json}");
+    assert_eq!(op["parameters"][0]["name"], "id");
+    let ts = render_openapi_from_snapshots_and_endpoints(
+        &[],
+        &endpoints,
+        true,
+        "API",
+        "1.0.0",
+        "/api",
+        &[],
+    )
+    .unwrap();
+    assert!(!ts.contains("id:i64"), "{ts}");
+    assert!(ts.contains("encodeURIComponent(String(id))"), "{ts}");
+}
+
+#[test]
 fn openapi_prefix_and_model_filter_are_applied() {
     let snapshot = djangors_orm::ModelSnapshot {
         struct_name: "Post".into(),
