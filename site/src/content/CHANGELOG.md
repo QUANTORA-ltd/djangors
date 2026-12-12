@@ -5,6 +5,12 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.5.1]
+
+### Fixed
+
+- **Typed path parameters in OpenAPI and `dj openapi --typescript` (`djangors-rest`)**: routes mounted as `/x/{pk:i64}` produced OpenAPI path keys and parameters named `pk:i64`, so Swagger UI's "Try it out" sent the literal template and the generated TypeScript client had invalid argument names (`id:i64: string | number`). Path keys and parameter names now drop the router type (`/x/{pk}`).
+
 ## [1.5.0]
 
 ### Added
