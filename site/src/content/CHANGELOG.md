@@ -5,6 +5,12 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.5.2]
+
+### Fixed
+
+- **Duplicate methods in `dj openapi --typescript` (`djangors-rest`)**: a typed endpoint named like a model's guessed CRUD method (`create_alumni_profile` vs `createAlumniProfile`), or two handlers sharing a fn name in different modules, produced duplicate TypeScript methods. Endpoint methods now take precedence over guessed model methods, repeated names get a numeric suffix (`ping`, `ping2`), and an endpoint whose operationId only looks like `<op>_<model>` keeps its real path.
+
 ## [1.5.1]
 
 ### Fixed
