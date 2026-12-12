@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bbe89dd6.js";
+            window.path_to_searchindex_js = "searchindex-4ecdd4a9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-805d447c.js"></script>
@@ -2785,6 +2785,10 @@ pub struct CreatePost { pub title: String }
 #[derive(Serialize, JsonSchema)]
 pub struct PostOut { pub id: i64, pub title: String }
 
+/// Create a blog post.
+///
+/// The first doc line becomes the OpenAPI `summary`; the rest becomes its `description`
+/// (Markdown allowed). `summary = "..."` and `description = "..."` override either one.
 #[endpoint(POST, "/posts", request = CreatePost, response = PostOut, status = 201, tag = "posts")]
 pub async fn create_post(_req: djangors_core::Request, body: CreatePost) -&gt; Result&lt;PostOut, djangors_core::DjangorsError&gt; {
     Ok(PostOut { id: 1, title: body.title })
