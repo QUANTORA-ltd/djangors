@@ -1024,6 +1024,7 @@ fn openapi_includes_typed_endpoint_snapshots() {
         tag: Some("ops".into()),
         operation_name: None,
         summary: Some("Health ping".into()),
+        description: None,
         status: 200,
         handler_type_name: "my_app::views::health_ping".into(),
         mounted_prefix: Some("/api/v1".into()),

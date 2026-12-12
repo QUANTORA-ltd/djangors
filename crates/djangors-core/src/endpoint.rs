@@ -130,6 +130,9 @@ pub struct EndpointRegistration {
     pub operation_name: Option<&'static str>,
     /// Optional short summary or first doc-comment line from the handler.
     pub summary: Option<&'static str>,
+    /// Optional long description: `description = "..."`, or the handler's doc comment after
+    /// its first line (the whole doc comment when `summary = "..."` is given).
+    pub description: Option<&'static str>,
     /// HTTP status code for the primary response (defaults to `200`, or `204` when untyped).
     pub status: u16,
     /// Returns the concrete `TypeId` of the annotated handler function item.
@@ -331,6 +334,9 @@ pub struct EndpointSnapshot {
     pub operation_name: Option<String>,
     /// Optional summary / docstring line for OpenAPI documentation.
     pub summary: Option<String>,
+    /// Optional long-form description for OpenAPI documentation (Markdown allowed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// HTTP success status code (e.g. `200`, `201`, `204`).
     pub status: u16,
     /// Rust `type_name` of the handler function.
@@ -488,6 +494,7 @@ fn build_snapshot(
         tag: reg.tag.map(str::to_string),
         operation_name: reg.operation_name.map(str::to_string),
         summary: reg.summary.map(str::to_string),
+        description: reg.description.map(str::to_string),
         status: reg.status,
         handler_type_name: (reg.handler_type_name)().to_string(),
         mounted_prefix,
