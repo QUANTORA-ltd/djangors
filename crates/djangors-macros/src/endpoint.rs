@@ -17,6 +17,7 @@ struct EndpointArgs {
     prefix: Option<String>,
     name: Option<String>,
     summary: Option<String>,
+    description: Option<String>,
 }
 
 fn normalize_http_method(raw: &str, span: proc_macro2::Span) -> syn::Result<String> {
@@ -85,6 +86,10 @@ impl Parse for EndpointArgs {
                         let lit: LitStr = input.parse()?;
                         args.summary = Some(lit.value());
                     }
+                    "description" => {
+                        let lit: LitStr = input.parse()?;
+                        args.description = Some(lit.value());
+                    }
                     _ => {
                         return Err(syn::Error::new_spanned(
                             key,
@@ -121,7 +126,9 @@ impl Parse for EndpointArgs {
     }
 }
 
-fn first_doc_line(attrs: &[Attribute]) -> Option<String> {
+/// Raw `///` doc-comment lines on the handler, with the single leading space rustdoc adds removed.
+fn doc_lines(attrs: &[Attribute]) -> Vec<String> {
+    let mut lines = Vec::new();
     for attr in attrs {
         if !attr.path().is_ident("doc") {
             continue;
@@ -129,15 +136,44 @@ fn first_doc_line(attrs: &[Attribute]) -> Option<String> {
         if let Meta::NameValue(nv) = &attr.meta {
             if let Expr::Lit(expr_lit) = &nv.value {
                 if let Lit::Str(lit) = &expr_lit.lit {
-                    let trimmed = lit.value().trim().to_string();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed);
+                    for line in lit.value().lines() {
+                        lines.push(
+                            line.strip_prefix(' ')
+                                .unwrap_or(line)
+                                .trim_end()
+                                .to_string(),
+                        );
                     }
                 }
             }
         }
     }
-    None
+    lines
+}
+
+fn first_doc_line(attrs: &[Attribute]) -> Option<String> {
+    doc_lines(attrs)
+        .into_iter()
+        .map(|line| line.trim().to_string())
+        .find(|line| !line.is_empty())
+}
+
+/// OpenAPI `description` from the doc comment. When the summary came from the doc comment,
+/// the description is everything after its first non-empty line; when `summary = "..."` was
+/// given explicitly, the whole doc comment becomes the description.
+fn doc_description(attrs: &[Attribute], explicit_summary: bool) -> Option<String> {
+    let lines = doc_lines(attrs);
+    let body: &[String] = if explicit_summary {
+        &lines
+    } else {
+        match lines.iter().position(|line| !line.trim().is_empty()) {
+            Some(first) => &lines[first + 1..],
+            None => &[],
+        }
+    };
+    let text = body.join("\n");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn opt_str_tokens(val: Option<&str>) -> TokenStream2 {
@@ -168,11 +204,16 @@ pub fn expand_endpoint(attr: TokenStream2, item: TokenStream2) -> syn::Result<To
         }
     });
 
+    let description_owned = args
+        .description
+        .clone()
+        .or_else(|| doc_description(&input_fn.attrs, args.summary.is_some()));
     let summary_owned = args.summary.or_else(|| first_doc_line(&input_fn.attrs));
     let prefix_tokens = opt_str_tokens(args.prefix.as_deref());
     let tag_tokens = opt_str_tokens(args.tag.as_deref());
     let name_tokens = opt_str_tokens(args.name.as_deref());
     let summary_tokens = opt_str_tokens(summary_owned.as_deref());
+    let description_tokens = opt_str_tokens(description_owned.as_deref());
 
     let request_schema_tokens = match args.request {
         Some(ref ty) => quote! { Some(djangors_core::endpoint::schema_for_deserialize::<#ty>) },
@@ -200,6 +241,7 @@ pub fn expand_endpoint(attr: TokenStream2, item: TokenStream2) -> syn::Result<To
                 tag: #tag_tokens,
                 operation_name: #name_tokens,
                 summary: #summary_tokens,
+                description: #description_tokens,
                 status: #status,
                 handler_type_id: || djangors_core::endpoint::handler_type_id_of_val(&#fn_ident),
                 handler_type_name: || djangors_core::endpoint::handler_type_name_of_val(&#fn_ident),

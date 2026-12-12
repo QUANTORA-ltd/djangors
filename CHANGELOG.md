@@ -5,6 +5,12 @@ All notable changes to Djangors are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.5.0]
+
+### Added
+
+- **OpenAPI operation descriptions (`djangors-macros`, `djangors-core`, `djangors-rest`)**: `#[endpoint]` now emits an OpenAPI `description` next to `summary`. It comes from `description = "..."`, or else from the handler's doc comment after its first line (the whole doc comment when `summary = "..."` is given). `EndpointRegistration` and `EndpointSnapshot` gain a `description` field (`#[serde(default)]` on the snapshot, so older JSON snapshots still deserialize).
+
 ## [1.4.0]
 
 Macro/framework typechecking speedups and content-addressed PostgreSQL snapshot templates for zero-migration warm test runs.

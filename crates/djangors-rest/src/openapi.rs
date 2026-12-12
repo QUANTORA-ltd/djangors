@@ -374,6 +374,9 @@ impl OpenApiBuilder {
         if let Some(summary) = &endpoint.summary {
             op.insert("summary".to_string(), serde_json::json!(summary));
         }
+        if let Some(description) = &endpoint.description {
+            op.insert("description".to_string(), serde_json::json!(description));
+        }
         if let Some(tag) = endpoint.tag.as_deref().or(endpoint.mounted_app.as_deref()) {
             op.insert("tags".to_string(), serde_json::json!([tag]));
         }
@@ -1454,12 +1457,15 @@ mod endpoint_openapi_tests {
     }
 
     /// Fetch a payment receipt.
+    ///
+    /// Includes **line items** when `include_lines` is true.
+    /// Receipts are immutable once issued.
     #[endpoint(GET, "/payments/{id}/receipt", query = ReceiptQuery, response = ReceiptOut, tag = "billing")]
     async fn get_receipt(_req: Request, _params: PathParams) -> Result<Response, DjangorsError> {
         Ok(Response::text(StatusCode::OK, "ok"))
     }
 
-    #[endpoint(POST, "/payments/{id}/refund", request = RefundInput, response = ReceiptOut, status = 201, name = "refund_payment")]
+    #[endpoint(POST, "/payments/{id}/refund", request = RefundInput, response = ReceiptOut, status = 201, name = "refund_payment", summary = "Refund a payment.", description = "Reverses the original charge.")]
     async fn refund_handler(_req: Request, _params: PathParams) -> Result<Response, DjangorsError> {
         Ok(Response::text(StatusCode::OK, "ok"))
     }
@@ -1479,6 +1485,10 @@ mod endpoint_openapi_tests {
         let receipt_op = &spec["paths"]["/api/v1/billing/payments/{id}/receipt"]["get"];
         assert_eq!(receipt_op["operationId"], "get_receipt");
         assert_eq!(receipt_op["summary"], "Fetch a payment receipt.");
+        assert_eq!(
+            receipt_op["description"],
+            "Includes **line items** when `include_lines` is true.\nReceipts are immutable once issued."
+        );
         assert_eq!(receipt_op["tags"][0], "billing");
         assert_eq!(
             receipt_op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
@@ -1494,6 +1504,8 @@ mod endpoint_openapi_tests {
 
         let refund_op = &spec["paths"]["/api/v1/billing/payments/{id}/refund"]["post"];
         assert_eq!(refund_op["operationId"], "refund_payment");
+        assert_eq!(refund_op["summary"], "Refund a payment.");
+        assert_eq!(refund_op["description"], "Reverses the original charge.");
         assert_eq!(
             refund_op["requestBody"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/RefundInput"

@@ -91,6 +91,10 @@ pub struct CreatePost { pub title: String }
 #[derive(Serialize, JsonSchema)]
 pub struct PostOut { pub id: i64, pub title: String }
 
+/// Create a blog post.
+///
+/// The first doc line becomes the OpenAPI `summary`; the rest becomes its `description`
+/// (Markdown allowed). `summary = "..."` and `description = "..."` override either one.
 #[endpoint(POST, "/posts", request = CreatePost, response = PostOut, status = 201, tag = "posts")]
 pub async fn create_post(_req: djangors_core::Request, body: CreatePost) -> Result<PostOut, djangors_core::DjangorsError> {
     Ok(PostOut { id: 1, title: body.title })
