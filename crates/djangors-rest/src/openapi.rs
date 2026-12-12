@@ -1212,7 +1212,36 @@ pub fn generate_typescript_client(spec: &serde_json::Value) -> String {
     out
 }
 
+/// Drops router type annotations from path parameters (`/x/{pk:i64}` → `/x/{pk}`): OpenAPI
+/// templates and generated client argument names need the bare name.
+fn strip_param_types(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut in_param = false;
+    let mut skipping = false;
+    for c in path.chars() {
+        match c {
+            '{' => {
+                in_param = true;
+                out.push(c);
+            }
+            '}' => {
+                in_param = false;
+                skipping = false;
+                out.push(c);
+            }
+            ':' if in_param => skipping = true,
+            _ if skipping => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn resolve_endpoint_path(endpoint: &EndpointSnapshot) -> String {
+    strip_param_types(&resolve_raw_endpoint_path(endpoint))
+}
+
+fn resolve_raw_endpoint_path(endpoint: &EndpointSnapshot) -> String {
     if let Some(full) = &endpoint.mounted_full_path {
         if full.starts_with('/') {
             return full.clone();
