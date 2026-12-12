@@ -970,9 +970,12 @@ pub fn generate_typescript_client(spec: &serde_json::Value) -> String {
                 .into_iter()
                 .find_map(|prefix| op_id.strip_prefix(prefix).map(|rest| (prefix, rest)));
                 if let Some((prefix, lower_model)) = found {
+                    // A typed endpoint whose operationId merely looks like `<op>_<model>` but
+                    // lives elsewhere stays a custom operation, so its real path is kept.
                     if let Some(schema_name) = sorted_schemas
                         .keys()
                         .find(|k| k.to_lowercase() == lower_model)
+                        .filter(|k| model_paths.get(*k).is_none_or(|(b, _)| *b == base))
                     {
                         let entry = model_paths
                             .entry(schema_name.clone())
@@ -1057,9 +1060,22 @@ pub fn generate_typescript_client(spec: &serde_json::Value) -> String {
          \x20 }\n",
     );
 
+    // Typed endpoints are real routes; a guessed model CRUD method with the same name yields
+    // to them instead of emitting a duplicate method.
+    let endpoint_names: std::collections::HashSet<String> = custom_ops
+        .iter()
+        .filter_map(|(_, _, op)| op.get("operationId").and_then(|v| v.as_str()))
+        .map(to_camel_case)
+        .collect();
     for (model, (base_path, ops)) in &model_paths {
         let clean = base_path.trim_end_matches('/');
-        let has = |name: &str| ops.contains(&name);
+        let has = |name: &str| {
+            let method = match name {
+                "partial_update" => format!("partialUpdate{model}"),
+                other => format!("{other}{model}"),
+            };
+            ops.contains(&name) && !endpoint_names.contains(&method)
+        };
         if has("list") {
             out.push_str(&format!(
                 "\n  async list{model}(params?: Record<string, string | number | boolean>): Promise<PaginatedList<{model}>> {{\n\
@@ -1105,11 +1121,19 @@ pub fn generate_typescript_client(spec: &serde_json::Value) -> String {
         }
     }
 
+    let mut used_names = std::collections::HashSet::new();
     for (path, method, op) in &custom_ops {
         let Some(op_id) = op.get("operationId").and_then(|v| v.as_str()) else {
             continue;
         };
-        let ts_method = to_camel_case(op_id);
+        // Handlers in different modules may share a fn name; later ones get a numeric suffix.
+        let base_name = to_camel_case(op_id);
+        let mut ts_method = base_name.clone();
+        let mut n = 2;
+        while !used_names.insert(ts_method.clone()) {
+            ts_method = format!("{base_name}{n}");
+            n += 1;
+        }
         let mut args: Vec<String> = Vec::new();
         let mut query_fields: Vec<(String, String, bool)> = Vec::new();
 

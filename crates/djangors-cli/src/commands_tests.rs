@@ -1106,6 +1106,68 @@ fn openapi_strips_typed_path_params_from_paths_and_client_args() {
 }
 
 #[test]
+fn openapi_typescript_client_has_no_duplicate_methods() {
+    let model = djangors_orm::ModelSnapshot {
+        struct_name: "Post".into(),
+        app_label: "posts".into(),
+        table_name: "posts".into(),
+        fields: vec![],
+        relations: vec![],
+        unique_together: vec![],
+        ordering: vec![],
+        indexes: vec![],
+    };
+    let endpoint = |fn_name: &str, path: &str| djangors_core::EndpointSnapshot {
+        fn_name: fn_name.into(),
+        module_path: "my_app::views".into(),
+        method: "POST".into(),
+        path: path.into(),
+        prefix: None,
+        tag: None,
+        operation_name: None,
+        summary: None,
+        description: None,
+        status: 200,
+        handler_type_name: format!("my_app::views::{fn_name}"),
+        mounted_prefix: None,
+        mounted_full_path: Some(path.into()),
+        mounted_app: None,
+        request_schema: None,
+        query_schema: None,
+        response_schema: None,
+    };
+    // A real endpoint named like the model's guessed CRUD method, and two handlers sharing a name.
+    let endpoints = vec![
+        endpoint("create_post", "/api/v1/posts/new"),
+        endpoint("ping", "/api/v1/a/ping"),
+        endpoint("ping", "/api/v1/b/ping"),
+    ];
+    let ts = render_openapi_from_snapshots_and_endpoints(
+        &[model],
+        &endpoints,
+        true,
+        "API",
+        "1",
+        "/api",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(ts.matches("async createPost(").count(), 1, "{ts}");
+    assert!(
+        ts.contains("/api/v1/posts/new"),
+        "the real endpoint wins: {ts}"
+    );
+    assert!(
+        ts.contains("async ping(") && ts.contains("async ping2("),
+        "{ts}"
+    );
+    assert!(
+        ts.contains("async listPost("),
+        "non-colliding model methods stay: {ts}"
+    );
+}
+
+#[test]
 fn openapi_prefix_and_model_filter_are_applied() {
     let snapshot = djangors_orm::ModelSnapshot {
         struct_name: "Post".into(),
