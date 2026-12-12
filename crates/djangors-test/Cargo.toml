@@ -13,11 +13,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-djangors-core = { path = "../djangors-core", version = "1.5.1" }
-djangors-db = { path = "../djangors-db", version = "1.5.1" }
-djangors-macros = { path = "../djangors-macros", version = "1.5.1" }
-djangors-orm = { path = "../djangors-orm", version = "1.5.1" }
-djangors-sessions = { path = "../djangors-sessions", version = "1.5.1" }
+djangors-core = { path = "../djangors-core", version = "1.5.2" }
+djangors-db = { path = "../djangors-db", version = "1.5.2" }
+djangors-macros = { path = "../djangors-macros", version = "1.5.2" }
+djangors-orm = { path = "../djangors-orm", version = "1.5.2" }
+djangors-sessions = { path = "../djangors-sessions", version = "1.5.2" }
 bytes = "1.12.1"
 chrono = { version = "0.4.45", features = ["std"] }
 hyper = "1.10.1"
